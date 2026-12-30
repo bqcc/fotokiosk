@@ -20,6 +20,7 @@ use rdzen::{
     siatka::{self, Czesc, NIEZNANA_PROPORCJA, Siatka, WIELKOSC_NA_START, WIELKOSCI},
     wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId},
 };
+use zlecenia::Wysylka;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -63,6 +64,11 @@ pub enum Okno {
     NieOdlozono,
     /// Z tego nośnika jest zlecenie odłożone w ciągu ostatnich 24 godzin.
     Przywrocic,
+    /// Zdjęcia się przygotowują.
+    Wysylanie,
+    Wyslane,
+    /// Powód jest w `niepowodzenie`.
+    NieWyslano,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +84,9 @@ pub enum Wiadomosc {
     KoniecListy(u32, std::io::Result<Pominiete>),
     Proporcje(u32, Vec<(ZdjecieId, f32)>),
     Podglad(Wynik),
+    /// Tyle pozycji zlecenia jest już przygotowanych.
+    Postep(u32, usize),
+    Wyslane(u32, Result<u16, zlecenia::Blad>),
 }
 
 pub struct Kiosk {
@@ -124,6 +133,8 @@ pub struct Kiosk {
     pub blad_listy: Option<String>,
     pub pominiete: Pominiete,
 
+    /// Widać kolumnę z zamówieniem. Schowana oddaje miejsce zdjęciom.
+    pub zamowienie: bool,
     pub widok_formatow: WidokFormatow,
     pub odbitki: Odbitki,
     pub formaty: Vec<Kanal>,
@@ -149,6 +160,14 @@ pub struct Kiosk {
     /// Miejsce listy w oknie, ustalane przy rysowaniu.
     pub pole_listy: Rc<Cell<Bounds<Pixels>>>,
 
+    /// `None`: wersja próbna, kiosk nie ma jeszcze konta ani numeracji zleceń.
+    pub wysylka: Option<Arc<Wysylka>>,
+    przerwij_wysylke: Arc<AtomicBool>,
+    /// Przygotowane pozycje i wszystkie.
+    pub postep: (usize, usize),
+    pub niepowodzenie: Option<zlecenia::Blad>,
+    pub numer_zlecenia: u16,
+
     pub podglady: Podglady,
     pub kanal: async_channel::Sender<Wiadomosc>,
     pub pomiar: Option<Pomiar>,
@@ -160,6 +179,7 @@ impl Kiosk {
         podglady: Podglady,
         kanal: async_channel::Sender<Wiadomosc>,
         folder_odlozonych: PathBuf,
+        wysylka: Option<Wysylka>,
         pomiar: Option<Pomiar>,
     ) -> Self {
         Self {
@@ -189,6 +209,7 @@ impl Kiosk {
             lista_gotowa: false,
             blad_listy: None,
             pominiete: Pominiete::default(),
+            zamowienie: true,
             widok_formatow: WidokFormatow::Lista,
             odbitki: Odbitki::default(),
             formaty: Vec::new(),
@@ -206,6 +227,11 @@ impl Kiosk {
             siatka_dla: (0.0, 0.0),
             nowe_proporcje: None,
             pole_listy: Rc::default(),
+            wysylka: wysylka.map(Arc::new),
+            przerwij_wysylke: Arc::default(),
+            postep: (0, 0),
+            niepowodzenie: None,
+            numer_zlecenia: 0,
             podglady,
             kanal,
             pomiar,
@@ -243,7 +269,14 @@ impl Kiosk {
                     self.poznaj_proporcje(id, p);
                 }
             }
-            Wiadomosc::Porcja(..) | Wiadomosc::KoniecListy(..) | Wiadomosc::Proporcje(..) => {}
+            // Wątki kończą w dowolnej kolejności, a licznik ma tylko rosnąć.
+            Wiadomosc::Postep(sesja, gotowe) if sesja == self.sesja => self.postep.0 = self.postep.0.max(gotowe),
+            Wiadomosc::Wyslane(sesja, wynik) if sesja == self.sesja => self.po_wyslaniu(wynik),
+            Wiadomosc::Porcja(..)
+            | Wiadomosc::KoniecListy(..)
+            | Wiadomosc::Proporcje(..)
+            | Wiadomosc::Postep(..)
+            | Wiadomosc::Wyslane(..) => {}
         }
         cx.notify();
     }
@@ -278,7 +311,10 @@ impl Kiosk {
         }
         self.nosniki.retain(|n| n.rodzaj == Rodzaj::Folder);
         self.nosniki.extend(lista);
-        if let Some(moj) = od_nowa {
+        if matches!(self.okno, Some(Okno::Wysylanie | Okno::Wyslane)) {
+            // Najpierw klient musi zobaczyć, co się stało z jego zleceniem.
+            self.czeka = wlozony.or(self.czeka.take());
+        } else if let Some(moj) = od_nowa {
             self.otworz(moj, window, cx);
         } else if let Some(nowy) = wlozony
             && self.pomiar.is_none()
@@ -348,6 +384,7 @@ impl Kiosk {
         self.pominiete = Pominiete::default();
         self.nosnik = None;
         self.odlaczony = false;
+        self.zamowienie = true;
         self.widok_formatow = WidokFormatow::Lista;
         self.odbitki.zacznij_od_nowa();
         self.formaty.clear();
@@ -372,15 +409,112 @@ impl Kiosk {
         cx.notify();
     }
 
+    pub fn przelacz_zamowienie(&mut self, cx: &mut Context<Self>) {
+        self.zamowienie = !self.zamowienie;
+        // Zdjęcia zmieniają miejsca, więc rozpoczęty gest trafiłby w inne.
+        self.zapomnij_palce();
+        cx.notify();
+    }
+
     fn zakoncz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Klient sam skończył to zlecenie, więc jego odłożona kopia też jest zbędna.
         if let Some(nosnik) = self.nosnik.as_ref().filter(|_| self.przywrocone) {
             odlozone::usun(&self.folder_odlozonych, nosnik);
         }
+        let nastepny = self.czeka.take();
         self.wyczysc(window, cx);
         self.okno = None;
         self.ekran = Ekran::Start;
+        if let Some(nosnik) = nastepny {
+            self.otworz(nosnik, window, cx);
+        }
         cx.notify();
+    }
+
+    // ---- wysyłanie
+
+    /// Lista nie doszła jeszcze do wszystkich zdjęć z odłożonego zlecenia, więc wysłałaby część.
+    pub fn przywracanie(&self) -> bool {
+        !self.lista_gotowa && !self.do_przywrocenia.is_empty()
+    }
+
+    fn wyslij(&mut self, wysylka: Arc<Wysylka>) {
+        let produkty = self.wybrane_produkty();
+        let pozycja = |(id, kanal, p): (ZdjecieId, Kanal, &Pozycja)| {
+            // Pozycje w formacie, z którego klient zrezygnował, nie są liczone ani wysyłane.
+            let produkt = produkty.iter().find(|x| x.kanal == kanal)?;
+            let plik = &self.zdjecia[id as usize];
+            let (dluzszy, krotszy) = produkt.piksele();
+            Some(zlecenia::Pozycja {
+                plik: plik.sciezka.clone(),
+                rozmiar: plik.rozmiar,
+                zmieniony: plik.zmieniony,
+                kanal,
+                tiraz: produkt.tiraz,
+                odbitka: obraz::Odbitka { dluzszy, krotszy, jakosc: produkt.jakosc_jpg },
+                sztuki: p.sztuki,
+                kadr: p.kadr,
+            })
+        };
+        let pozycje: Vec<_> = self.wybor.pozycje().filter_map(pozycja).collect();
+        self.przerwij_wysylke = Arc::default();
+        self.postep = (0, pozycje.len());
+        self.niepowodzenie = None;
+        self.okno = Some(Okno::Wysylanie);
+        let (sesja, kanal, przerwij) = (self.sesja, self.kanal.clone(), self.przerwij_wysylke.clone());
+        std::thread::spawn(move || {
+            let postep = |gotowe| _ = kanal.send_blocking(Wiadomosc::Postep(sesja, gotowe));
+            let wynik = wysylka.wyslij(&pozycje, &przerwij, postep);
+            _ = kanal.send_blocking(Wiadomosc::Wyslane(sesja, wynik));
+        });
+    }
+
+    pub fn przerywanie(&self) -> bool {
+        self.przerwij_wysylke.load(Ordering::Relaxed)
+    }
+
+    fn po_wyslaniu(&mut self, wynik: Result<u16, zlecenia::Blad>) {
+        self.okno = match wynik {
+            Ok(numer) => {
+                // Odłożona kopia zniknęłaby dopiero po „Zakończ”. Do tego czasu klient mógłby
+                // wyjąć nośnik, włożyć go znowu i zamówić to samo drugi raz.
+                if let Some(nosnik) = self.nosnik.as_ref().filter(|_| self.przywrocone) {
+                    odlozone::usun(&self.folder_odlozonych, nosnik);
+                }
+                self.numer_zlecenia = numer;
+                Some(Okno::Wyslane)
+            }
+            Err(zlecenia::Blad::Przerwane) => self.pytanie_o_nowe(),
+            Err(powod) => {
+                self.niepowodzenie = Some(powod);
+                Some(Okno::NieWyslano)
+            }
+        };
+    }
+
+    /// Nośnik włożony w trakcie wysyłania poczekał, aż klient skończy.
+    fn pytanie_o_nowe(&self) -> Option<Okno> {
+        self.czeka.is_some().then_some(Okno::NoweZlecenie)
+    }
+
+    /// Zdjęcia, których nie da się wydrukować.
+    pub fn zle_zdjecia(&self) -> &[PathBuf] {
+        match &self.niepowodzenie {
+            Some(zlecenia::Blad::Zdjecia(pliki)) => pliki,
+            _ => &[],
+        }
+    }
+
+    /// Zabiera złe zdjęcia z zamówienia i pokazuje podsumowanie z nową ceną.
+    fn usun_zle_zdjecia(&mut self) {
+        let zle: HashSet<_> = self.zle_zdjecia().iter().cloned().collect();
+        let usuwane: Vec<_> = self.wybor.pozycje().filter(|p| zle.contains(&self.zdjecia[p.0 as usize].sciezka)).collect();
+        let usuwane: Vec<_> = usuwane.into_iter().map(|(id, kanal, p)| (id, kanal, -(p.sztuki as i32))).collect();
+        usuwane.into_iter().for_each(|(id, kanal, zmiana)| self.wybor.zmien_sztuki(id, kanal, zmiana));
+        self.niepowodzenie = None;
+        self.aktywne = None;
+        let zostalo = self.wybor.suma(&self.wybrane_produkty()).sztuki > 0;
+        self.okno = if zostalo { Some(Okno::Podsumowanie) } else { self.pytanie_o_nowe() };
     }
 
     pub fn zwroc_uwage(&mut self, cx: &mut Context<Self>) {
@@ -405,6 +539,12 @@ impl Kiosk {
     /// Lewy przycisk okna: nic się nie zmienia.
     pub fn okno_zostan(&mut self, cx: &mut Context<Self>) {
         match self.okno.take() {
+            // Okno zniknie, gdy wątek naprawdę skończy. Mógł już zdążyć zapisać zlecenie.
+            Some(Okno::Wysylanie) => {
+                self.przerwij_wysylke.store(true, Ordering::Relaxed);
+                self.okno = Some(Okno::Wysylanie);
+            }
+            Some(Okno::NieWyslano) => self.okno = self.pytanie_o_nowe(),
             Some(Okno::NoweZlecenie | Okno::NieOdlozono) => {
                 self.czeka = None;
                 // Pytanie, które przerwało włożenie nośnika.
@@ -412,7 +552,7 @@ impl Kiosk {
             }
             // Odłożone zlecenie zostaje na dysku do końca swoich 24 godzin.
             Some(Okno::Przywrocic) => self.odlozone = None,
-            Some(Okno::CzyZakonczyc | Okno::Podsumowanie) | None => {}
+            Some(Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane) | None => {}
         }
         cx.notify();
     }
@@ -420,7 +560,11 @@ impl Kiosk {
     /// Prawy przycisk okna.
     pub fn okno_dalej(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.okno {
-            Some(Okno::CzyZakonczyc | Okno::Podsumowanie) => self.zakoncz(window, cx),
+            Some(Okno::NieWyslano) if !self.zle_zdjecia().is_empty() => self.usun_zle_zdjecia(),
+            Some(Okno::Podsumowanie | Okno::NieWyslano) if let Some(wysylka) = self.wysylka.clone() => {
+                self.wyslij(wysylka);
+            }
+            Some(Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane) => self.zakoncz(window, cx),
             Some(Okno::NoweZlecenie) if self.odloz().is_err() => self.okno = Some(Okno::NieOdlozono),
             Some(Okno::NoweZlecenie | Okno::NieOdlozono) => {
                 self.okno = None;
@@ -429,7 +573,7 @@ impl Kiosk {
                 }
             }
             Some(Okno::Przywrocic) => self.przywroc(),
-            None => {}
+            Some(Okno::Wysylanie | Okno::NieWyslano) | None => {}
         }
         cx.notify();
     }

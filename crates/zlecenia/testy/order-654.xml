@@ -1,0 +1,100 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<CommandSerial xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+<TypeCommande>Tirages</TypeCommande>
+  <Consommateur>
+    <AdresseCouranteId>22222</AdresseCouranteId>
+    <AdresseFacturationId>0</AdresseFacturationId>
+    <BorneIP>192.168.0.23</BorneIP>
+    <BorneModeCommunication>76</BorneModeCommunication>
+    <Civilite>0</Civilite>
+    <ComiteEntrepriseId>-1</ComiteEntrepriseId>
+    <CompteActif>true</CompteActif>
+    <CompteComiteEntreprise>false</CompteComiteEntreprise>
+    <ExtraMode>H</ExtraMode>
+    <Id>11111</Id>
+    <Keyboard>0</Keyboard>
+    <KioskConsumerDetails>-</KioskConsumerDetails>
+    <KioskDelayReset>600</KioskDelayReset>
+    <KioskQtyReceipts>1</KioskQtyReceipts>
+    <KioskSelfPrintAuth>false</KioskSelfPrintAuth>
+    <LastUpdateBook>2021-03-05T11:06:23.847</LastUpdateBook>
+    <LastUpdateCalendar>2024-11-27T14:59:17.4</LastUpdateCalendar>
+    <LastUpdateConsumer>2025-01-16T14:30:11.45</LastUpdateConsumer>
+    <LastUpdateTemplate>2024-11-27T14:56:02.8</LastUpdateTemplate>
+    <Login>LOGIN-KIOSKU</Login>
+    <Nom>NAZWA KIOSKU</Nom>
+    <Numero>00000</Numero>
+    <Password>HASLO-KIOSKU</Password>
+    <PhotographeId>3333</PhotographeId>
+    <Prenom>-</Prenom>
+    <PrivacyPolicyAcceptDate>0001-01-01T00:00:00</PrivacyPolicyAcceptDate>
+    <SoldePacks>0</SoldePacks>
+    <TypeCons>66</TypeCons>
+    <TypeTarif>EurosMagasin</TypeTarif>
+  </Consommateur>
+  <Commande>
+    <AdresseLivraisonId>22222</AdresseLivraisonId>
+    <CmdExpress>false</CmdExpress>
+    <CmdForImprimanteBorne>false</CmdForImprimanteBorne>
+    <CmdLocale>true</CmdLocale>
+    <CmdLocalePath>o0100654</CmdLocalePath>
+    <CmdNomConso>NAZWA KIOSKU</CmdNomConso>
+    <CmdNumTelConso></CmdNumTelConso>
+    <CmdPrintDateFormat></CmdPrintDateFormat>
+    <CmdPrintSortMode></CmdPrintSortMode>
+    <CmdProcessedByKiosk>false</CmdProcessedByKiosk>
+    <CmdTaxPrice>0</CmdTaxPrice>
+    <CmdTirCalib>false</CmdTirCalib>
+    <Commentaire></Commentaire>
+    <ConsommateurId>11111</ConsommateurId>
+    <DateCommande>2026-12-29T16:06:59.658+01:00</DateCommande>
+    <DatePassage>2026-12-29T00:00:00.000+01:00</DatePassage>
+    <FraisDePriseEnCharge>0</FraisDePriseEnCharge>
+    <Id>-1</Id>
+    <LivraisonPostale>false</LivraisonPostale>
+    <NumeroVersion>d9.5.3w64</NumeroVersion>
+    <Reference></Reference>
+    <Statut>ECC</Statut>
+    <Type>Tirages</Type>
+  </Commande>
+<ListLigneDeCommande>
+    <LigneDeCommande>
+      <Channel>203</Channel>
+      <CoefficientPrix>1</CoefficientPrix>
+      <CommandeId>-1</CommandeId>
+      <FolderFichier>\root:\H:\test-kadrowania</FolderFichier>
+      <Id>-1</Id>
+      <Image>1_242283960_CH203.jpg</Image>
+      <ImgDate>2026-12-29T12:00:00.000Z</ImgDate>
+      <ImgDateType>EXIF:ORIGINAL</ImgDateType>
+      <NomFichier>B-przesun-ramke</NomFichier>
+      <Quantite>1</Quantite>
+      <TailleImage>458</TailleImage>
+      <TirageId>55445</TirageId>
+      <UnitePacks>0</UnitePacks>
+      <UnitePrix>-1</UnitePrix>
+    </LigneDeCommande>
+    <LigneDeCommande>
+      <Channel>203</Channel>
+      <CoefficientPrix>1</CoefficientPrix>
+      <CommandeId>-1</CommandeId>
+      <FolderFichier>\root:\H:\test-kadrowania</FolderFichier>
+      <Id>-1</Id>
+      <Image>2_304392972_CH203.jpg</Image>
+      <ImgDate>2026-12-29T12:00:00.000Z</ImgDate>
+      <ImgDateType>EXIF:ORIGINAL</ImgDateType>
+      <NomFichier>C-pionowe-tylko-wybierz</NomFichier>
+      <Quantite>2</Quantite>
+      <TailleImage>530</TailleImage>
+      <TirageId>55445</TirageId>
+      <UnitePacks>0</UnitePacks>
+      <UnitePrix>-1</UnitePrix>
+    </LigneDeCommande>
+</ListLigneDeCommande>
+<DelaiTirage>0</DelaiTirage>
+<TypeTarif>EurosMagasin</TypeTarif>
+<PrixTotalCommande>0</PrixTotalCommande>
+<AdresseLivraison/>
+<CommandeTemplate/>
+<CommandeAlbum/>
+</CommandSerial>

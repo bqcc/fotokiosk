@@ -1,10 +1,9 @@
 //! Znaki i obrazki zaszyte w programie. Wszystkie znaki mają tę samą siatkę 24x24 i zaokrąglone
 //! linie, a kolor dostają dopiero na ekranie.
 
-use gpui::{AssetSource, Image, ImageFormat, Result, SharedString, Svg, prelude::*, px, rgb, svg};
+use gpui::{AssetSource, Result, SharedString, Svg, prelude::*, px, rgb, svg};
 use std::{
     borrow::Cow,
-    sync::{Arc, LazyLock},
 };
 
 macro_rules! ikony {
@@ -44,11 +43,10 @@ ikony! {
     WYJSCIE = "wyjscie.svg";
     LISTA = "lista.svg";
     LINIJKA = "linijka.svg";
+    /// Kolumna z boku ekranu.
+    SCHOWAJ = "schowaj.svg";
+    POKAZ = "pokaz.svg";
 }
-
-/// Ilustracja na ekranie startowym.
-pub static ODBITKI: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../obrazy/odbitki.svg").to_vec())));
 
 pub struct Zasoby;
 

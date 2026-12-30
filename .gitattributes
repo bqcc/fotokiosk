@@ -1,0 +1,2 @@
+# Wzorce porównywane bajt w bajt: Git nie może zmieniać w nich końców wierszy.
+crates/*/testy/** -text

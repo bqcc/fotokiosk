@@ -67,6 +67,21 @@ pub fn podlacz(okno: HWND, kanal: Sender<Palec>) -> Result<(), String> {
     }
 }
 
+/// Palec wysłany prosto do okna przez `palec`, z pominięciem Windows.
+#[cfg(feature = "proby")]
+fn wiadomosc_probna() -> u32 {
+    static NUMER: OnceLock<u32> = OnceLock::new();
+    *NUMER.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Fotokiosk.ProbnyPalec")) })
+}
+
+/// Pokazuje okno pod innymi, żeby próba nie przeszkadzała komuś przy tym komputerze.
+#[cfg(feature = "proby")]
+pub fn pokaz_na_spodzie(okno: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let flagi = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    _ = unsafe { SetWindowPos(okno, Some(HWND_BOTTOM), 0, 0, 0, 0, flagi) };
+}
+
 unsafe extern "system" fn wiadomosc(
     okno: HWND,
     rodzaj: u32,
@@ -89,6 +104,18 @@ unsafe extern "system" fn wiadomosc(
                     // Zero bez DefWindowProc: Windows nie udaje już tym palcem myszy.
                     return LRESULT(0);
                 }
+            }
+            #[cfg(feature = "proby")]
+            _ if rodzaj == wiadomosc_probna() => {
+                let faza = match wparam.0 & 0xFF {
+                    0 => Faza::Nacisk,
+                    1 => Faza::Ruch,
+                    _ => Faza::Puszczenie,
+                };
+                let id = (wparam.0 >> 8) as u32;
+                let (x, y) = ((lparam.0 & 0xFFFF) as f32, (lparam.0 >> 16 & 0xFFFF) as f32);
+                _ = (*podpiecie).kanal.try_send(Palec { id, faza, x, y, czas: teraz(), pierwszy: id == 0 });
+                return LRESULT(0);
             }
             // Dopóki kiosk jest na wierzchu, Windows nie pokazuje okna autoodtwarzania.
             _ if rodzaj == (*podpiecie).autoodtwarzanie && rodzaj != 0 => return LRESULT(1),

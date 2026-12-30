@@ -1,0 +1,9 @@
+[package]
+name = "kiosk-serwer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+maszyna.workspace = true
+zlecenia.workspace = true

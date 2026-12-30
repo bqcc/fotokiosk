@@ -1,16 +1,22 @@
-//! Podglądy zdjęć. Zdjęcie klienta jest tylko czytane.
+//! Podglądy zdjęć i pliki do druku. Zdjęcie klienta jest tylko czytane.
 //!
-//! Są dwa poziomy. [`szybki`] bierze miniaturę zapisaną przez aparat i czyta zwykle
+//! Podglądy mają dwa poziomy. [`szybki`] bierze miniaturę zapisaną przez aparat i czyta zwykle
 //! do 128 KB. [`dokladny`] czyta cały plik, ale JPG rozpakowuje od razu zmniejszony.
+//! Plik dla maszyny robi [`do_druku`].
+
+mod druk;
+
+pub use druk::{Odbitka, Wydruk, do_druku};
 
 use fast_image_resize as fir;
 use image::{ImageDecoder, metadata::Orientation};
+use jiff::civil::DateTime;
 use std::{
     fmt,
     fs::File,
     io::{self, BufRead, BufReader, Cursor, Read, Seek},
     path::Path,
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 use turbojpeg::{Colorspace, Decompressor, PixelFormat, ScalingFactor};
 
@@ -64,9 +70,9 @@ const NAJWIEKSZY_PLIK: u64 = 512 << 20;
 pub fn szybki(plik: &Path) -> Result<Option<Podglad>, Blad> {
     let mut plik = BufReader::with_capacity(64 << 10, File::open(plik)?);
     let Some(naglowek) = naglowek_jpg(&mut plik)? else { return Ok(None) };
-    let Some(miniatura) = naglowek.miniatura else { return Ok(None) };
+    let Some(miniatura) = naglowek.exif.miniatura else { return Ok(None) };
     let (szer, wys) = naglowek.wymiary;
-    let Ok(mut m) = rozpakuj_jpg(&miniatura, u32::MAX) else { return Ok(None) };
+    let Ok(mut m) = podglad_jpg(&miniatura, u32::MAX) else { return Ok(None) };
 
     // Aparat często wpisuje zdjęcie 3:2 w miniaturę 4:3 i dodaje czarne pasy.
     let (mini, cale) = (m.szer as f32 / m.wys as f32, szer as f32 / wys as f32);
@@ -81,7 +87,7 @@ pub fn szybki(plik: &Path) -> Result<Option<Podglad>, Blad> {
         };
         m = m.wytnij_srodek(s.max(1), w.max(1));
     }
-    Ok(Some(m.gotowy(naglowek.obrot, (szer, wys))))
+    Ok(Some(m.gotowy(naglowek.exif.obrot, (szer, wys))))
 }
 
 /// Szerokość / wysokość po obrocie, z samego początku pliku. `None`: nie da się ustalić.
@@ -89,7 +95,7 @@ pub fn proporcja(plik: &Path) -> Result<Option<f32>, Blad> {
     let mut czytnik = BufReader::with_capacity(16 << 10, File::open(plik)?);
     let (wymiary, obrot) = if czytnik.fill_buf()?.starts_with(&[0xFF, 0xD8]) {
         match naglowek_jpg(&mut czytnik)? {
-            Some(n) => (n.wymiary, n.obrot),
+            Some(n) => (n.wymiary, n.exif.obrot),
             None => return Ok(None),
         }
     } else {
@@ -124,47 +130,75 @@ pub fn dokladny(dane: Vec<u8>, bok: u32) -> Result<Podglad, Blad> {
     // O rodzaju decyduje zawartość: rozszerzenia bywają mylące.
     if dane.starts_with(&[0xFF, 0xD8]) {
         let naglowek = naglowek_jpg(&mut Cursor::new(&dane))?.ok_or_else(|| wada("zły nagłówek JPG"))?;
-        let obraz = rozpakuj_jpg(&dane, bok)?.zmniejsz(bok)?;
-        Ok(obraz.gotowy(naglowek.obrot, naglowek.wymiary))
+        let obraz = podglad_jpg(&dane, bok)?.zmniejsz(bok)?;
+        Ok(obraz.gotowy(naglowek.exif.obrot, naglowek.wymiary))
     } else {
-        inny_format(dane, bok)
+        let _blokada = jeden_naraz();
+        let Inny { mut obraz, obrot, .. } = inny_format(&dane)?;
+        let oryginal = (obraz.szer, obraz.wys);
+        obraz.piksele.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        Ok(obraz.zmniejsz(bok)?.gotowy(obrot, oryginal))
     }
 }
 
 /// PNG, BMP, TIFF i WebP trzeba rozpakować w całości, więc tylko jeden naraz.
-fn inny_format(dane: Vec<u8>, bok: u32) -> Result<Podglad, Blad> {
+fn jeden_naraz() -> MutexGuard<'static, ()> {
     static JEDEN_NARAZ: Mutex<()> = Mutex::new(());
-    let _blokada = JEDEN_NARAZ.lock().unwrap_or_else(|e| e.into_inner());
+    JEDEN_NARAZ.lock().unwrap_or_else(|e| e.into_inner())
+}
 
+struct Inny {
+    /// RGBA na białym tle.
+    obraz: Obraz,
+    obrot: Orientation,
+    icc: Option<Vec<u8>>,
+    exif: Option<Vec<u8>>,
+}
+
+fn inny_format(dane: &[u8]) -> Result<Inny, Blad> {
     let mut czytnik = image::ImageReader::new(Cursor::new(dane)).with_guessed_format()?;
     let mut limity = image::Limits::default();
     limity.max_alloc = Some(NAJWIECEJ_PAMIECI as u64);
     czytnik.limits(limity);
     let mut dekoder = czytnik.into_decoder().map_err(wada)?;
     let obrot = dekoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // Uszkodzony profil albo opis nie przekreśla dobrego zdjęcia.
+    let icc = dekoder.icc_profile().unwrap_or_default();
+    let exif = dekoder.exif_metadata().unwrap_or_default();
     let obraz = image::DynamicImage::from_decoder(dekoder).map_err(wada)?;
-    let oryginal = (obraz.width(), obraz.height());
-    let przezroczysty = obraz.color().has_alpha();
-    let mut bgra = obraz.into_rgba8().into_raw();
-    for p in bgra.as_chunks_mut::<4>().0 {
+    let (szer, wys) = (obraz.width(), obraz.height());
+    let mut piksele = obraz.into_rgba8().into_raw();
+    for p in piksele.as_chunks_mut::<4>().0 {
         // Przezroczyste miejsca na papierze będą białe.
-        if przezroczysty && p[3] != 255 {
+        if p[3] != 255 {
             let a = u32::from(p[3]);
             for k in &mut p[..3] {
                 *k = ((u32::from(*k) * a + 255 * (255 - a) + 127) / 255) as u8;
             }
+            p[3] = 255;
         }
-        p.swap(0, 2);
-        p[3] = 255;
     }
-    let obraz = Obraz { szer: oryginal.0, wys: oryginal.1, bgra }.zmniejsz(bok)?;
-    Ok(obraz.gotowy(obrot, oryginal))
+    Ok(Inny { obraz: Obraz { szer, wys, piksele }, obrot, icc, exif })
 }
 
 struct NaglowekJpg {
     wymiary: (u32, u32),
+    exif: Exif,
+}
+
+/// To, co jest nam potrzebne z opisu dołączonego przez aparat.
+struct Exif {
     obrot: Orientation,
     miniatura: Option<Vec<u8>>,
+    zrobione: Option<DateTime>,
+    /// Kolory Adobe RGB. Aparaty oznaczają je często tylko tutaj, bez profilu w pliku.
+    adobe_rgb: bool,
+}
+
+impl Default for Exif {
+    fn default() -> Self {
+        Self { obrot: Orientation::NoTransforms, miniatura: None, zrobione: None, adobe_rgb: false }
+    }
 }
 
 /// Przechodzi po segmentach JPG do wymiarów, przeskakując duże wstawki bez czytania.
@@ -174,8 +208,7 @@ fn naglowek_jpg(plik: &mut (impl BufRead + Seek)) -> Result<Option<NaglowekJpg>,
     if poczatek != [0xFF, 0xD8] {
         return Ok(None);
     }
-    let (mut obrot, mut miniatura) = (Orientation::NoTransforms, None);
-    let mut exif_znaleziony = false;
+    let mut exif = None;
     loop {
         // Między segmentami może być dowolnie dużo bajtów FF.
         let mut znacznik = [0; 1];
@@ -194,12 +227,11 @@ fn naglowek_jpg(plik: &mut (impl BufRead + Seek)) -> Result<Option<NaglowekJpg>,
         plik.read_exact(&mut dlugosc)?;
         let Some(dlugosc) = u16::from_be_bytes(dlugosc).checked_sub(2) else { return Ok(None) };
         match znacznik {
-            0xE1 if !exif_znaleziony => {
+            0xE1 if exif.is_none() => {
                 let mut tresc = vec![0; dlugosc.into()];
                 plik.read_exact(&mut tresc)?;
                 if let Some(tiff) = tresc.strip_prefix(b"Exif\0\0") {
-                    exif_znaleziony = true;
-                    (obrot, miniatura) = czytaj_exif(tiff.to_vec());
+                    exif = Some(czytaj_exif(tiff.to_vec()));
                 }
             }
             // SOF: wymiary. C4, C8 i CC to inne segmenty z tego samego zakresu.
@@ -211,7 +243,7 @@ fn naglowek_jpg(plik: &mut (impl BufRead + Seek)) -> Result<Option<NaglowekJpg>,
                 if szer == 0 || wys == 0 {
                     return Ok(None);
                 }
-                return Ok(Some(NaglowekJpg { wymiary: (szer, wys), obrot, miniatura }));
+                return Ok(Some(NaglowekJpg { wymiary: (szer, wys), exif: exif.unwrap_or_default() }));
             }
             0xD9 | 0xDA => return Ok(None),
             _ => plik.seek_relative(dlugosc.into())?,
@@ -219,12 +251,12 @@ fn naglowek_jpg(plik: &mut (impl BufRead + Seek)) -> Result<Option<NaglowekJpg>,
     }
 }
 
-fn czytaj_exif(tiff: Vec<u8>) -> (Orientation, Option<Vec<u8>>) {
-    use exif::{In, Reader, Tag};
+fn czytaj_exif(tiff: Vec<u8>) -> Exif {
+    use exif::{In, Reader, Tag, Value};
     let wynik = Reader::new().continue_on_error(true).read_raw(tiff);
     // Uszkodzone pole w środku nie może odebrać informacji o obrocie.
     let Ok(exif) = wynik.or_else(|e| e.distill_partial_result(|_| ())) else {
-        return (Orientation::NoTransforms, None);
+        return Exif::default();
     };
     let liczba = |pole, gdzie| exif.get_field(pole, gdzie)?.value.get_uint(0);
     let obrot = liczba(Tag::Orientation, In::PRIMARY)
@@ -235,23 +267,69 @@ fn czytaj_exif(tiff: Vec<u8>) -> (Orientation, Option<Vec<u8>>) {
         let ile = liczba(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)? as usize;
         Some(exif.buf().get(od..od.checked_add(ile)?)?.to_vec())
     };
-    (obrot, miniatura())
+    let tekst = |pole| match &exif.get_field(pole, In::PRIMARY)?.value {
+        Value::Ascii(teksty) => teksty.first().map(Vec::as_slice),
+        _ => None,
+    };
+    let zrobione = || {
+        // Aparat bez ustawionego zegara wpisuje same zera. To nie jest data.
+        let d = exif::DateTime::from_ascii(tekst(Tag::DateTimeOriginal)?).ok()?;
+        let [miesiac, dzien, godzina, minuta, sekunda] =
+            [d.month, d.day, d.hour, d.minute, d.second].map(|x| i8::try_from(x).ok());
+        let rok = i16::try_from(d.year).ok().filter(|&r| r > 1900)?;
+        DateTime::new(rok, miesiac?, dzien?, godzina?, minuta?, sekunda?, 0).ok()
+    };
+    Exif {
+        obrot,
+        miniatura: miniatura(),
+        zrobione: zrobione(),
+        adobe_rgb: tekst(Tag::InteroperabilityIndex).is_some_and(|t| t.starts_with(b"R03")),
+    }
 }
 
 /// Rozpakowuje JPG w najmniejszej skali, w której dłuższy bok ma jeszcze co najmniej `bok`.
-fn rozpakuj_jpg(dane: &[u8], bok: u32) -> Result<Obraz, Blad> {
+fn podglad_jpg(dane: &[u8], bok: u32) -> Result<Obraz, Blad> {
+    let (mut obraz, cmyk) = rozpakuj_jpg(dane, PixelFormat::BGRA, |szer, wys| szer.max(wys) >= bok)?;
+    if cmyk {
+        for p in obraz.piksele.as_chunks_mut::<4>().0 {
+            let [r, g, b] = cmyk_bez_profilu(*p);
+            *p = [b, g, r, 255];
+        }
+    }
+    Ok(obraz)
+}
+
+/// Programy graficzne zapisują CMYK odwrotnie: 255 to brak farby.
+/// Do podglądu wystarczy proste przeliczenie, druk używa profilu kolorów.
+fn cmyk_bez_profilu([c, m, y, k]: [u8; 4]) -> [u8; 3] {
+    [c, m, y].map(|f| (u32::from(f) * u32::from(k) / 255) as u8)
+}
+
+/// Najmniejsza skala, w której JPG da się rozpakować od razu, a `wystarczy` ją przyjmuje.
+fn skala_jpg((szer, wys): (u32, u32), wystarczy: impl Fn(u32, u32) -> bool) -> ScalingFactor {
+    [8, 4, 2]
+        .map(|m| ScalingFactor::new(1, m))
+        .into_iter()
+        .find(|s| wystarczy(s.scale(szer as usize) as u32, s.scale(wys as usize) as u32))
+        .unwrap_or(ScalingFactor::ONE)
+}
+
+/// Rozpakowuje JPG do podanego układu, a CMYK zawsze do czterech farb. Drugi wynik: to CMYK.
+fn rozpakuj_jpg(
+    dane: &[u8],
+    format: PixelFormat,
+    wystarczy: impl Fn(u32, u32) -> bool,
+) -> Result<(Obraz, bool), Blad> {
     let mut d = Decompressor::new().map_err(wada)?;
     // Lekko uszkodzone zdjęcie lepiej pokazać, niż ukryć.
     d.set_accept_warnings(true);
     d.set_max_memory(Some(NAJWIECEJ_PAMIECI)).map_err(wada)?;
     d.set_scan_limit(500).map_err(wada)?;
     let h = d.read_header(dane).map_err(wada)?;
-    let dluzszy = h.width.max(h.height);
-    let skala = [8, 4, 2]
-        .map(|m| ScalingFactor::new(1, m))
-        .into_iter()
-        .find(|s| !h.is_lossless && s.scale(dluzszy) >= bok as usize)
-        .unwrap_or(ScalingFactor::ONE);
+    let skala = match h.is_lossless {
+        true => ScalingFactor::ONE,
+        false => skala_jpg((h.width as u32, h.height as u32), wystarczy),
+    };
     d.set_scaling_factor(skala).map_err(wada)?;
     let h2 = h.scaled(skala);
     if h2.width * h2.height * 4 > NAJWIECEJ_PAMIECI {
@@ -263,26 +341,17 @@ fn rozpakuj_jpg(dane: &[u8], bok: u32) -> Result<Obraz, Blad> {
         width: h2.width,
         pitch: h2.width * 4,
         height: h2.height,
-        format: if cmyk { PixelFormat::CMYK } else { PixelFormat::BGRA },
+        format: if cmyk { PixelFormat::CMYK } else { format },
     };
     d.decompress(dane, obraz.as_deref_mut()).map_err(wada)?;
-    let mut bgra = obraz.pixels;
-    if cmyk {
-        // Programy graficzne zapisują CMYK odwrotnie: 255 to brak farby.
-        // Do podglądu wystarczy proste przeliczenie, do druku będzie profil kolorów.
-        for p in bgra.as_chunks_mut::<4>().0 {
-            let k = u32::from(p[3]);
-            let [r, g, b] = [p[0], p[1], p[2]].map(|c| (u32::from(c) * k / 255) as u8);
-            *p = [b, g, r, 255];
-        }
-    }
-    Ok(Obraz { szer: h2.width as u32, wys: h2.height as u32, bgra })
+    Ok((Obraz { szer: h2.width as u32, wys: h2.height as u32, piksele: obraz.pixels }, cmyk))
 }
 
+/// Cztery bajty na piksel.
 struct Obraz {
     szer: u32,
     wys: u32,
-    bgra: Vec<u8>,
+    piksele: Vec<u8>,
 }
 
 impl Obraz {
@@ -293,58 +362,60 @@ impl Obraz {
         }
         let skala = |x: u32| ((u64::from(x) * u64::from(bok) + u64::from(dluzszy) / 2) / u64::from(dluzszy)).max(1) as u32;
         let (szer, wys) = (skala(self.szer), skala(self.wys));
-        let zrodlo = fir::images::Image::from_vec_u8(self.szer, self.wys, self.bgra, fir::PixelType::U8x4)
+        let zrodlo = fir::images::Image::from_vec_u8(self.szer, self.wys, self.piksele, fir::PixelType::U8x4)
             .map_err(wada)?;
         let mut cel = fir::images::Image::new(szer, wys, fir::PixelType::U8x4);
         let opcje = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Hamming))
             .use_alpha(false);
         fir::Resizer::new().resize(&zrodlo, &mut cel, &opcje).map_err(wada)?;
-        Ok(Self { szer, wys, bgra: cel.into_vec() })
+        Ok(Self { szer, wys, piksele: cel.into_vec() })
     }
 
     fn wytnij_srodek(self, szer: u32, wys: u32) -> Self {
         let (x, y) = ((self.szer - szer) / 2, (self.wys - wys) / 2);
-        let bgra = (y..y + wys)
+        let piksele = (y..y + wys)
             .flat_map(|w| {
                 let od = ((w * self.szer + x) * 4) as usize;
-                &self.bgra[od..od + szer as usize * 4]
+                &self.piksele[od..od + szer as usize * 4]
             })
             .copied()
             .collect();
-        Self { szer, wys, bgra }
+        Self { szer, wys, piksele }
     }
 
     fn gotowy(self, obrot: Orientation, oryginal: (u32, u32)) -> Podglad {
+        let oryginal = if na_bok(obrot) { (oryginal.1, oryginal.0) } else { oryginal };
+        let Obraz { szer, wys, piksele } = self.obrocony(obrot);
+        Podglad { szer, wys, bgra: piksele, oryginal }
+    }
+
+    fn obrocony(self, obrot: Orientation) -> Self {
         use Orientation::*;
+        if obrot == NoTransforms {
+            return self;
+        }
         let (s, w) = (self.szer as usize, self.wys as usize);
-        let na_bok = na_bok(obrot);
-        let (nowa_s, nowa_w) = if na_bok { (w, s) } else { (s, w) };
-        let bgra = if obrot == NoTransforms {
-            self.bgra
-        } else {
-            let piksele = self.bgra.as_chunks::<4>().0;
-            let mut wynik = Vec::with_capacity(self.bgra.len());
-            for y in 0..nowa_w {
-                for x in 0..nowa_s {
-                    // Skąd w oryginale pochodzi piksel (x, y) obróconego obrazu.
-                    let (zx, zy) = match obrot {
-                        NoTransforms => (x, y),
-                        FlipHorizontal => (s - 1 - x, y),
-                        Rotate180 => (s - 1 - x, w - 1 - y),
-                        FlipVertical => (x, w - 1 - y),
-                        Rotate90FlipH => (y, x),
-                        Rotate90 => (y, w - 1 - x),
-                        Rotate270FlipH => (s - 1 - y, w - 1 - x),
-                        Rotate270 => (s - 1 - y, x),
-                    };
-                    wynik.extend_from_slice(&piksele[zy * s + zx]);
-                }
+        let (nowa_s, nowa_w) = if na_bok(obrot) { (w, s) } else { (s, w) };
+        let stare = self.piksele.as_chunks::<4>().0;
+        let mut piksele = Vec::with_capacity(self.piksele.len());
+        for y in 0..nowa_w {
+            for x in 0..nowa_s {
+                // Skąd w oryginale pochodzi piksel (x, y) obróconego obrazu.
+                let (zx, zy) = match obrot {
+                    NoTransforms => (x, y),
+                    FlipHorizontal => (s - 1 - x, y),
+                    Rotate180 => (s - 1 - x, w - 1 - y),
+                    FlipVertical => (x, w - 1 - y),
+                    Rotate90FlipH => (y, x),
+                    Rotate90 => (y, w - 1 - x),
+                    Rotate270FlipH => (s - 1 - y, w - 1 - x),
+                    Rotate270 => (s - 1 - y, x),
+                };
+                piksele.extend_from_slice(&stare[zy * s + zx]);
             }
-            wynik
-        };
-        let oryginal = if na_bok { (oryginal.1, oryginal.0) } else { oryginal };
-        Podglad { szer: nowa_s as u32, wys: nowa_w as u32, bgra, oryginal }
+        }
+        Self { szer: nowa_s as u32, wys: nowa_w as u32, piksele }
     }
 }
 
@@ -367,14 +438,14 @@ mod testy {
             let obrot = Orientation::from_exif(exif).unwrap();
             let mut wzor = probny();
             wzor.apply_orientation(obrot);
-            let p = Obraz { szer: 3, wys: 2, bgra: probny().into_rgba8().into_raw() }.gotowy(obrot, (3000, 2000));
+            let p = Obraz { szer: 3, wys: 2, piksele: probny().into_rgba8().into_raw() }.gotowy(obrot, (3000, 2000));
             assert_eq!((p.szer, p.wys), (wzor.width(), wzor.height()), "exif {exif}");
             assert_eq!(p.bgra, wzor.into_rgba8().into_raw(), "exif {exif}");
             assert_eq!(p.oryginal.0 > p.oryginal.1, exif < 5);
         }
     }
 
-    fn jpg(szer: usize, wys: usize, format: PixelFormat, piksel: &[u8]) -> Vec<u8> {
+    pub fn jpg(szer: usize, wys: usize, format: PixelFormat, piksel: &[u8]) -> Vec<u8> {
         let pixels = piksel.repeat(szer * wys);
         let pitch = szer * piksel.len();
         let obraz = turbojpeg::Image { pixels: &pixels[..], width: szer, pitch, height: wys, format };
@@ -382,7 +453,7 @@ mod testy {
     }
 
     /// Wstawia po SOI blok EXIF z obrotem i miniaturą.
-    fn z_exif(jpg: &[u8], obrot: u8, miniatura: &[u8]) -> Vec<u8> {
+    pub fn z_exif(jpg: &[u8], obrot: u8, miniatura: &[u8]) -> Vec<u8> {
         let mut t = b"MM\0*\0\0\0\x08".to_vec();
         t.extend([0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, obrot, 0, 0, 0, 0, 0, 26]);
         t.extend([0, 2]);

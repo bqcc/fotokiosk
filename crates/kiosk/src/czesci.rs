@@ -5,6 +5,7 @@ use crate::{
     dotyk::{Faza, Palec},
     ikony::{self, ikona},
     motyw::*,
+    styl::{self, Skorka, Stan},
 };
 use gpui::{
     App, Bounds, BoxShadow, Canvas, ClickEvent, Div, FontWeight, Global, IntoElement, MouseButton, MouseDownEvent,
@@ -113,15 +114,17 @@ pub fn miejsce(id: SharedString, przewijany: bool) -> Canvas<()> {
     canvas(zglos, |_, _, _, _| {}).absolute().inset_0()
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wyglad {
-    /// Biały z obrysem.
+    /// Zwykły przycisk na ekranie.
     Zwykly,
+    /// Zwykły przycisk w oknie z pytaniem.
+    Arkusz,
     /// Jeden na ekranie: prowadzi do następnego kroku.
     Dalej,
     /// Kasuje coś, czego nie da się odzyskać.
     Grozny,
-    /// Niebieski, jedyny na ekranie bez zielonego.
+    /// Najważniejszy na ekranie bez „Dalej”.
     Glowny,
 }
 
@@ -143,13 +146,14 @@ pub struct Przycisk {
 
 impl Przycisk {
     pub fn nowy(id: impl Into<SharedString>, napis: impl Into<SharedString>, wyglad: Wyglad) -> Self {
+        let zwykly = matches!(wyglad, Wyglad::Zwykly | Wyglad::Arkusz);
         Self {
             id: id.into(),
             napis: napis.into(),
             wyglad,
             przed: None,
             po: None,
-            wysokosc: if wyglad == Wyglad::Zwykly { PRZYCISK } else { GLOWNY_PRZYCISK },
+            wysokosc: if zwykly { PRZYCISK } else { GLOWNY_PRZYCISK },
             szerokosc: None,
             rozciagniety: false,
             wylaczony: false,
@@ -197,18 +201,17 @@ impl Przycisk {
 
 impl RenderOnce for Przycisk {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (tlo, pod_palcem, kolor, obrys) = match self.wyglad {
-            _ if self.wylaczony => (WYLACZONY, WYLACZONY, WYLACZONY_TEKST, WYLACZONY),
-            Wyglad::Zwykly => (POWIERZCHNIA, WCISNIETY, TEKST, OBRYS),
-            Wyglad::Dalej => (ZIELONY, ZIELONY_WCISNIETY, POWIERZCHNIA, ZIELONY),
-            Wyglad::Grozny => (CZERWONY, CZERWONY_WCISNIETY, POWIERZCHNIA, CZERWONY),
-            Wyglad::Glowny => (NIEBIESKI, NIEBIESKI_WCISNIETY, POWIERZCHNIA, NIEBIESKI),
+        let stan = match (self.wylaczony, wcisniety(&self.id, cx)) {
+            (true, _) => Stan::Wylaczony,
+            (_, true) => Stan::Wcisniety,
+            _ => Stan::Zwykly,
         };
-        let tlo = if wcisniety(&self.id, cx) { pod_palcem } else { tlo };
-        let duzy = self.wyglad != Wyglad::Zwykly;
+        let skorka = styl::przycisk(self.wyglad, stan);
+        let pod_palcem = styl::przycisk(self.wyglad, if self.wylaczony { stan } else { Stan::Wcisniety }).tlo;
+        let kolor = skorka.kolor;
+        let duzy = !matches!(self.wyglad, Wyglad::Zwykly | Wyglad::Arkusz);
         let bez_napisu = self.napis.is_empty();
-        div()
-            .id(self.id.clone())
+        ubierz(div().id(self.id.clone()), skorka)
             .relative()
             .flex()
             .flex_none()
@@ -219,14 +222,10 @@ impl RenderOnce for Przycisk {
             .px(px(if bez_napisu { 0.0 } else if duzy { 36.0 } else { 28.0 }))
             .when_some(self.szerokosc, |d, s| d.w(px(s)))
             .when(self.rozciagniety, |d| d.flex_1().min_w_0().px(px(16.0)))
-            .rounded(px(PROMIEN))
-            .border_2()
-            .border_color(rgb(obrys))
-            .bg(rgb(tlo))
-            .active(move |s| s.bg(rgb(pod_palcem)))
-            .text_color(rgb(kolor))
+            .rounded(px(styl::promien_przycisku(self.wysokosc)))
+            .active(move |s| s.bg(pod_palcem))
             .text_size(px(if duzy { DUZE } else { TRESC }))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(styl::WAGA_PRZYCISKU)
             .whitespace_nowrap()
             .children(self.przed.map(|i| ikona(i, 30.0, kolor)))
             .when(!bez_napisu, |d| d.child(self.napis))
@@ -236,7 +235,14 @@ impl RenderOnce for Przycisk {
     }
 }
 
-/// Jedna z możliwości, z których wybrana jest dokładnie jedna. Stoi obok pozostałych w [`grupa`].
+/// Tło, obrys, cień i kolor napisu.
+pub fn ubierz<E: Styled>(d: E, s: Skorka) -> E {
+    let d = d.border_2().border_color(s.obrys).bg(s.tlo).text_color(rgb(s.kolor));
+    if s.cien.is_empty() { d } else { d.shadow(s.cien) }
+}
+
+/// Jedna z możliwości, z których wybrana jest dokładnie jedna. Stoi obok pozostałych w
+/// `styl::grupa`.
 pub fn zakladka(
     id: impl Into<SharedString>,
     znak: Option<&'static str>,
@@ -245,94 +251,33 @@ pub fn zakladka(
     cx: &App,
 ) -> Stateful<Div> {
     let id = id.into();
-    let kolor = if wybrana { POWIERZCHNIA } else { TEKST };
-    let tlo = match (wybrana, wcisniety(&id, cx)) {
-        (true, _) => NIEBIESKI,
-        (false, true) => WCISNIETY,
-        (false, false) => POWIERZCHNIA,
-    };
-    div()
-        .id(id.clone())
+    let skorka = styl::zakladka(wybrana, wcisniety(&id, cx));
+    let pod_palcem = styl::zakladka(wybrana, true).tlo;
+    let kolor = skorka.kolor;
+    ubierz(div().id(id.clone()), skorka)
         .relative()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(12.0))
-        .h(px(64.0))
+        .h(px(styl::ZAKLADKA))
         .px(px(24.0))
-        .rounded(px(PROMIEN - 4.0))
-        .bg(rgb(tlo))
-        .when(!wybrana, |d| d.active(|s| s.bg(rgb(WCISNIETY))))
-        .text_color(rgb(kolor))
+        .rounded(px(styl::promien_przycisku(styl::ZAKLADKA)))
+        .when(!wybrana, |d| d.active(move |s| s.bg(pod_palcem)))
         .text_size(px(TRESC))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(styl::WAGA_PRZYCISKU)
         .whitespace_nowrap()
         .children(znak.map(|z| ikona(z, 28.0, kolor)))
         .child(napis.into())
         .child(miejsce(id, false))
 }
 
-/// Wspólny obrys zakładek: widać, że należą do siebie i że wybiera się jedną.
-pub fn grupa() -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.0))
-        .p(px(2.0))
-        .rounded(px(PROMIEN))
-        .border_2()
-        .border_color(rgb(OBRYS))
-        .bg(rgb(POWIERZCHNIA))
-}
-
 // ---- układ ekranu
-
-pub fn gorna_belka() -> Div {
-    belka().h(px(GORNA_BELKA)).border_b_1()
-}
-
-pub fn dolna_belka() -> Div {
-    belka().h(px(DOLNA_BELKA)).border_t_1()
-}
-
-fn belka() -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(24.0))
-        .px(px(MARGINES))
-        .bg(rgb(POWIERZCHNIA))
-        .border_color(rgb(LINIA))
-}
-
-/// Górna belka z wolnym środkiem. Obie strony są równe, więc środek jest zawsze w tym samym miejscu.
-pub fn belka_ze_srodkiem(lewa: Div, prawa: Div) -> Div {
-    let strona = |d: Div| d.flex_1().min_w_0().flex().items_center().gap(px(24.0));
-    gorna_belka()
-        .child(strona(lewa))
-        .child(div().flex_none().w(px(MIEJSCE_TRYBU_LATWEGO)))
-        .child(strona(prawa).justify_end())
-}
-
-/// Tytuł ekranu i pod nim, na którym kroku jest klient.
-pub fn tytul_ekranu(tytul: &'static str, krok: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .child(div().text_size(px(NAGLOWEK)).line_height(px(40.0)).font_weight(FontWeight::BOLD).child(tytul))
-        .child(
-            div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(TEKST_DRUGI)).child(krok.into()),
-        )
-}
 
 /// Co klient może teraz zrobić. `uwaga`: właśnie nacisnął nieczynny przycisk.
 pub fn podpowiedz(znak: &'static str, tekst: impl Into<SharedString>, uwaga: bool) -> Div {
-    let kolor = if uwaga { UWAGA_TEKST } else { TEKST_DRUGI };
+    let kolor = if uwaga { UWAGA_TEKST } else { TEKST };
     div()
-        .flex_1()
         .min_w_0()
         .flex()
         .items_center()
@@ -343,19 +288,20 @@ pub fn podpowiedz(znak: &'static str, tekst: impl Into<SharedString>, uwaga: boo
         .when(uwaga, |d| d.bg(rgb(UWAGA)).font_weight(FontWeight::SEMIBOLD))
         .text_size(px(TRESC))
         .text_color(rgb(kolor))
-        .child(ikona(znak, 34.0, if uwaga { UWAGA_TEKST } else { NIEBIESKI }))
+        .child(ikona(znak, 34.0, if uwaga { UWAGA_TEKST } else { ZNAK }))
         .child(div().min_w_0().line_height(px(30.0)).child(tekst.into()))
 }
 
-/// Pasek nad listą zdjęć: coś jest nie tak, ale można pracować dalej.
+/// Coś jest nie tak, ale można pracować dalej.
 pub fn ostrzezenie(tekst: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .flex()
         .items_center()
         .gap(px(16.0))
-        .px(px(MARGINES))
+        .px(px(24.0))
         .py(px(12.0))
+        .rounded(px(PROMIEN))
         .bg(rgb(UWAGA))
         .text_color(rgb(UWAGA_TEKST))
         .text_size(px(TRESC))
@@ -363,7 +309,7 @@ pub fn ostrzezenie(tekst: impl Into<SharedString>) -> Div {
         .child(div().min_w_0().child(tekst.into()))
 }
 
-/// Miękki cień tego, co leży na ekranie. Nie używać na przewijanej liście zdjęć.
+/// Miękki cień odbitek. Nie używać na przewijanej liście zdjęć.
 pub fn cien() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: rgba(CIEN).into(),
@@ -385,4 +331,19 @@ pub fn kolo(znak: &'static str, srednica: f32, tlo: u32, kolor: u32) -> Div {
         .rounded_full()
         .bg(rgb(tlo))
         .child(ikona(znak, (srednica * 0.54).round(), kolor))
+}
+
+/// Ptaszek w kółku: pełny, gdy wybrane, pusty, gdy można wybrać. Czytelny także bez kolorów.
+pub fn kolko_wyboru(wybrany: bool, tlo: u32, obrys: u32, ptaszek: u32) -> Div {
+    div()
+        .flex_none()
+        .size(px(34.0))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(obrys))
+        .bg(rgb(tlo))
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(wybrany.then(|| ikona(ikony::PTASZEK, 24.0, ptaszek)))
 }

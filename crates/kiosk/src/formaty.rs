@@ -1,12 +1,13 @@
 //! Krok 1: wybór formatu i papieru. Ten sam wybór w dwóch widokach: lista z cenami albo
-//! odbitki narysowane w prawdziwej wielkości.
+//! odbitki narysowane w prawdziwej wielkości. Układ całego ekranu jest w `styl/panel.rs`.
 
 use crate::{
-    aplikacja::{Ekran, Kiosk, Okno},
+    aplikacja::{Ekran, Kiosk},
     czesci::*,
     dotyk::teraz,
     ikony::{self, ikona},
     motyw::*,
+    styl,
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, Rgba, SharedString,
@@ -25,10 +26,11 @@ const NAZWA: f32 = 190.0;
 const ODSTEP_KOLUMN: f32 = 12.0;
 /// Między papierami bez ramki i z ramką.
 const ODSTEP_GRUP: f32 = 36.0;
-const WIERSZ: f32 = 96.0;
-/// Pole z papierami pod odbitkami. Nad nim ma zostać tyle miejsca, żeby zmieściły się odbitki
-/// do 21x30, więc nie powiększać bez sprawdzenia testów w `tasma.rs`.
-const POLE_PAPIEROW: f32 = 118.0;
+/// Pole z papierami pod odbitkami.
+pub const POLE_PAPIEROW: f32 = 118.0;
+/// Tyle miejsca na odbitki musi zostawić układ ekranu na ekranie 1080, żeby zmieściły się całe
+/// odbitki do 21x30. Tę samą wysokość sprawdzają testy w `tasma.rs`.
+pub const WYSOKOSC_ODBITEK: f32 = 770.0;
 
 /// Przejazd do następnych odbitek: rusza od razu, staje miękko i nie odbija.
 const PRZEJAZD: SpringConfig = SpringConfig::new(140.0, 23.7, 1.0);
@@ -52,7 +54,7 @@ pub struct Odbitki {
     predkosc: f32,
     klatka: f64,
     /// Odbitka, pod którą widać papiery.
-    ogladana: Option<usize>,
+    pub ogladana: Option<usize>,
     /// Po otwarciu podglądu od razu widać odbitkę, którą klient już wybrał.
     pokaz: Option<usize>,
 }
@@ -124,12 +126,12 @@ impl Odbitki {
     }
 }
 
-fn wielka_litera(tekst: &str) -> String {
+pub fn wielka_litera(tekst: &str) -> String {
     let mut znaki = tekst.chars();
     znaki.next().map(|c| c.to_uppercase().chain(znaki).collect()).unwrap_or_default()
 }
 
-fn nazwa_grupy(biala_ramka: bool) -> &'static str {
+pub fn nazwa_grupy(biala_ramka: bool) -> &'static str {
     if biala_ramka { "Z białą ramką" } else { "Bez ramki" }
 }
 
@@ -140,17 +142,17 @@ fn posredni(a: u32, b: u32, t: f32) -> Rgba {
     Rgba { r: k(a.r, b.r), g: k(a.g, b.g), b: k(a.b, b.b), a: 1.0 }
 }
 
-fn nazwa_formatu(f: &Format, rozmiar: f32) -> Div {
+pub fn nazwa_formatu(f: &Format, rozmiar: f32, drugi: u32) -> Div {
     // Segoe UI ma linię 1,33 wielkości pisma, z czego 0,25 pod literami. Wyrównanie z GPUI
     // stawia mniejszy napis za nisko, więc podnosimy go sami.
     let napis = |rozmiar: f32| div().text_size(px(rozmiar)).line_height(px((rozmiar * 1.33).round()));
-    let cm = || napis(TRESC).mb(px(((rozmiar - TRESC) * 0.25).round())).text_color(rgb(TEKST_DRUGI)).child("cm");
+    let cm = || napis(TRESC).mb(px(((rozmiar - TRESC) * 0.25).round())).text_color(rgb(drugi)).child("cm");
     div()
         .flex()
         .flex_none()
         .items_end()
         .gap(px(8.0))
-        .child(napis(rozmiar).font_weight(FontWeight::BOLD).child(f.nazwa.to_string()))
+        .child(napis(rozmiar).font_weight(styl::WAGA_TYTULU).child(f.nazwa.to_string()))
         .children(f.w_cm().then(cm))
 }
 
@@ -171,61 +173,27 @@ fn komorki<'a>(
 }
 
 impl Kiosk {
-    pub fn wybor_formatu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rzeczywisty = self.widok_formatow == WidokFormatow::Rzeczywisty;
-        let tresc = if rzeczywisty { self.podglad_rzeczywisty(window, cx) } else { self.lista_formatow(cx) };
+    pub fn zakladki_widoku(&self, cx: &mut Context<Self>) -> Div {
         let widok = |id: &'static str, znak, napis: &'static str, w: WidokFormatow, cx: &mut Context<Self>| {
             zakladka(id, Some(znak), napis, self.widok_formatow == w, cx)
                 .on_click(cx.listener(move |k, _, _, cx| k.ustaw_widok_formatow(w, cx)))
         };
-        let zakladki = grupa()
+        styl::grupa()
             .child(widok("widok-lista", ikony::LISTA, "Lista", WidokFormatow::Lista, cx))
-            .child(widok("widok-rzeczywisty", ikony::LINIJKA, "Podgląd rzeczywisty", WidokFormatow::Rzeczywisty, cx));
+            .child(widok("widok-rzeczywisty", ikony::LINIJKA, "Podgląd rzeczywisty", WidokFormatow::Rzeczywisty, cx))
+    }
 
-        let ile = self.formaty.len();
-        let wybrane: Vec<_> = self.formaty.iter().map(|&k| self.produkt(k).nazwa()).collect();
-        let (znak, wskazowka) = match ile {
-            0 if rzeczywisty && self.odbitki.ogladana.is_some() => (ikony::PALEC, "Teraz wybierz papier".to_string()),
-            0 if rzeczywisty => (ikony::PALEC, "To prawdziwa wielkość odbitek. Dotknij tej, którą chcesz".to_string()),
-            0 => (ikony::PALEC, "Dotknij papieru, na którym chcesz mieć zdjęcia. Możesz wybrać do trzech".into()),
-            NAJWIECEJ_FORMATOW => {
-                (ikony::PTASZEK, format!("{}. To już trzy. Żeby zmienić, odznacz jeden", wybrane.join("  +  ")))
-            }
-            _ => (ikony::PTASZEK, wybrane.join("  +  ")),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(belka_ze_srodkiem(
-                div().child(tytul_ekranu("Wybierz format i papier", format!("Krok 1 z 3, {}", self.ile_zdjec()))),
-                div().child(zakladki),
-            ))
-            .children(self.klopot_z_nosnikiem().map(ostrzezenie))
-            .child(tresc)
-            .child(
-                dolna_belka()
-                    .child(Przycisk::nowy("wroc", "Zakończ", Wyglad::Zwykly).ikona_przed(ikony::KRZYZYK).klik(
-                        cx.listener(|k, _, _, cx| {
-                            k.okno = Some(Okno::CzyZakonczyc);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(podpowiedz(znak, wskazowka, self.uwaga))
-                    .child(
-                        Przycisk::nowy("dalej", "Dalej: zdjęcia", Wyglad::Dalej)
-                            .ikona_po(ikony::PRAWO)
-                            .wylaczony(ile == 0)
-                            .klik(cx.listener(|k, _, _, cx| {
-                                if k.formaty.is_empty() {
-                                    k.zwroc_uwage(cx);
-                                } else {
-                                    k.przejdz(Ekran::Zdjecia, cx);
-                                }
-                            })),
-                    ),
-            )
-            .into_any_element()
+    pub fn nazwy_wybranych(&self) -> Vec<String> {
+        self.formaty.iter().map(|&k| self.produkt(k).nazwa()).collect()
+    }
+
+    /// Co klient może teraz zrobić na ekranie formatów, dopóki niczego nie wybrał.
+    pub fn wskazowka_formatow(&self) -> &'static str {
+        match self.widok_formatow {
+            WidokFormatow::Rzeczywisty if self.odbitki.ogladana.is_some() => "Teraz wybierz papier",
+            WidokFormatow::Rzeczywisty => "To prawdziwa wielkość odbitek. Dotknij tej, którą chcesz",
+            WidokFormatow::Lista => "Dotknij papieru, na którym chcesz mieć zdjęcia. Możesz wybrać do trzech",
+        }
     }
 
     pub fn ustaw_widok_formatow(&mut self, widok: WidokFormatow, cx: &mut Context<Self>) {
@@ -243,7 +211,8 @@ impl Kiosk {
 
     // ---- lista
 
-    fn lista_formatow(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Nagłówek i wiersze tabeli: format, papiery bez ramki, papiery z białą ramką.
+    pub fn tabela_formatow(&self, wiersz: f32, cx: &mut Context<Self>) -> (Div, Vec<Div>) {
         let formaty = produkty::formaty(&self.produkty);
         let kolumny = produkty::kolumny(&formaty);
         let naglowek = |tekst: &'static str| {
@@ -254,97 +223,51 @@ impl Kiosk {
             .flex_none()
             .items_center()
             .h(px(52.0))
-            .mt(px(8.0))
             .px(px(24.0))
             .child(naglowek("Format").flex_none().w(px(NAZWA)))
             .child(komorki(&kolumny, |ramka, i, _| naglowek(if i == 0 { nazwa_grupy(ramka) } else { "" }).whitespace_nowrap()));
-        let ile = formaty.len();
         let wiersze = formaty.iter().enumerate().map(|(i, f)| {
             let wybrany = f.produkty.iter().any(|p| self.formaty.contains(&p.kanal));
-            div()
+            let d = div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(WIERSZ))
+                .h(px(wiersz))
                 .px(px(24.0))
-                .when(i > 0, |d| d.border_t_1().border_color(rgb(LINIA)))
-                .when(wybrany, |d| d.bg(rgb(NIEBIESKI_JASNY)))
-                .when(i == 0, |d| d.rounded_t(px(PROMIEN_KARTY - 1.0)))
-                .when(i + 1 == ile, |d| d.rounded_b(px(PROMIEN_KARTY - 1.0)))
-                .child(nazwa_formatu(f, 34.0).w(px(NAZWA)))
+                .child(nazwa_formatu(f, 34.0, TEKST_DRUGI).w(px(NAZWA)))
                 .child(komorki(&kolumny, |ramka, _, papier| {
-                    div().children(f.produkt(papier, ramka).map(|p| self.papier(p, true, cx)))
-                }))
+                    div().children(f.produkt(papier, ramka).map(|p| self.papier(p, PRZYCISK, true, cx)))
+                }));
+            styl::wiersz_tabeli(d, i == 0, wybrany)
         });
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .px(px(MARGINES))
-            .child(naglowki)
-            .child(
-                div().id("formaty").flex_1().min_h_0().overflow_y_scroll().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .mb(px(24.0))
-                        .rounded(px(PROMIEN_KARTY))
-                        .border_1()
-                        .border_color(rgb(LINIA))
-                        .bg(rgb(POWIERZCHNIA))
-                        .children(wiersze),
-                ),
-            )
-            .into_any_element()
+        (naglowki, wiersze.collect())
     }
 
     /// Przycisk papieru z ceną. `przewijany`: leży na przewijanej liście.
-    fn papier(&self, p: &Produkt, przewijany: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn papier(&self, p: &Produkt, wysokosc: f32, przewijany: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let kanal = p.kanal;
         let wybrany = self.formaty.contains(&kanal);
         let nieczynny = !wybrany && self.formaty.len() == NAJWIECEJ_FORMATOW;
         let id: SharedString = format!("p{kanal}").into();
-        let pod_palcem = wcisniety(&id, cx);
-        let (tlo, kolor, drugi, obrys) = match (wybrany, nieczynny) {
-            (true, _) => (NIEBIESKI, POWIERZCHNIA, POWIERZCHNIA, NIEBIESKI),
-            (_, true) => (TLO, WYLACZONY_TEKST, WYLACZONY_TEKST, LINIA),
-            _ => (POWIERZCHNIA, TEKST, TEKST_DRUGI, OBRYS),
-        };
-        let po_nacisnieciu = if wybrany { NIEBIESKI_WCISNIETY } else { WCISNIETY };
-        // Puste kółko zaprasza do zaznaczenia, a ptaszek mówi „wybrane” także bez kolorów.
-        let kolko = div()
-            .flex_none()
-            .size(px(34.0))
-            .rounded_full()
-            .border_2()
-            .border_color(rgb(if wybrany { POWIERZCHNIA } else { obrys }))
-            .bg(rgb(POWIERZCHNIA))
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(wybrany.then(|| ikona(ikony::PTASZEK, 24.0, NIEBIESKI)));
-        div()
-            .id(id.clone())
+        let skorka = styl::papier(wybrany, nieczynny, wcisniety(&id, cx));
+        let po_nacisnieciu = styl::papier(wybrany, nieczynny, true).tlo;
+        let kolor = skorka.kolor;
+        let (kolko, obrys, ptaszek, cena) = styl::kolko_papieru(wybrany, nieczynny);
+        ubierz(div().id(id.clone()), skorka)
             .relative()
             .w_full()
-            .h(px(PRZYCISK))
+            .h(px(wysokosc))
             .px(px(16.0))
             .flex()
             .items_center()
             .gap(px(12.0))
-            .rounded(px(PROMIEN))
-            .border_2()
-            .border_color(rgb(obrys))
-            .bg(rgb(if pod_palcem { po_nacisnieciu } else { tlo }))
-            .active(move |s| s.bg(rgb(po_nacisnieciu)))
+            .rounded(px(styl::promien_przycisku(wysokosc)))
+            .active(move |s| s.bg(po_nacisnieciu))
             .text_color(rgb(kolor))
             .whitespace_nowrap()
-            .child(kolko)
-            .child(
-                div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(wielka_litera(&p.papier)),
-            )
-            .child(div().flex_none().text_color(rgb(drugi)).child(p.cena.to_string()))
+            .child(kolko_wyboru(wybrany, kolko, obrys, ptaszek))
+            .child(div().flex_1().min_w_0().font_weight(styl::WAGA_PRZYCISKU).truncate().child(wielka_litera(&p.papier)))
+            .child(div().flex_none().text_color(rgb(cena)).child(p.cena.to_string()))
             .child(miejsce(id, przewijany))
             .on_click(cx.listener(move |k, _, _, cx| {
                 if nieczynny {
@@ -399,7 +322,8 @@ impl Kiosk {
         }
     }
 
-    fn podglad_rzeczywisty(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Odbitki w prawdziwej wielkości i pole z papierami tej, której klient dotknął.
+    pub fn podglad_rzeczywisty(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
         self.klatka_odbitek(window, cx);
         let formaty = produkty::formaty(&self.produkty);
         let o = &self.odbitki;
@@ -427,25 +351,17 @@ impl Kiosk {
         };
         let mniejsze = o.tasma.mniejsze(docelowe).map(|d| strzalka("mniejsze-odbitki", d, cx).left(px(16.0)));
         let wieksze = o.tasma.wieksze(docelowe).map(|d| strzalka("wieksze-odbitki", d, cx).right(px(16.0)));
-        div()
+        let pole = div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(self.wejscie(self.odbitki.pole.clone(), cx))
-                    .children(odbitki)
-                    .children(mniejsze)
-                    .children(wieksze),
-            )
-            .child(self.papiery_odbitki(o.ogladana.and_then(|i| Some((i, formaty.get(i)?))), cx))
-            .into_any_element()
+            .w_full()
+            .overflow_hidden()
+            .child(self.wejscie(self.odbitki.pole.clone(), cx))
+            .children(odbitki)
+            .children(mniejsze)
+            .children(wieksze);
+        (pole, self.papiery_odbitki(o.ogladana.and_then(|i| Some((i, formaty.get(i)?))), cx))
     }
 
     /// Kartka papieru dokładnie takiej wielkości, jaką klient dostanie do ręki.
@@ -467,12 +383,12 @@ impl Kiosk {
                 .pl(px(12.0))
                 .pr(px(18.0))
                 .rounded_full()
-                .bg(rgb(NIEBIESKI))
-                .text_color(rgb(POWIERZCHNIA))
+                .bg(rgb(styl::ARKUSZ_AKCENT))
+                .text_color(rgb(ARKUSZ))
                 .text_size(px(DROBNE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(ikona(ikony::PTASZEK, 26.0, POWIERZCHNIA))
+                .child(ikona(ikony::PTASZEK, 26.0, ARKUSZ))
                 .child(format!("{}{ramka}", wielka_litera(&p.papier)))
         });
         // Nazwy wszystkich odbitek stoją na tej samej wysokości, pod przyciskami z boku.
@@ -487,8 +403,8 @@ impl Kiosk {
             .justify_end()
             .gap(px(10.0))
             .children(wybrane)
-            .child(nazwa_formatu(f, 56.0))
-            .child(div().text_size(px(DUZE)).text_color(rgb(TEKST_DRUGI)).child(cena))
+            .child(nazwa_formatu(f, 56.0, NA_ARKUSZU_DRUGI))
+            .child(div().text_size(px(DUZE)).text_color(rgb(NA_ARKUSZU_DRUGI)).child(cena))
             .children(wystaje.then(|| {
                 div()
                     .absolute()
@@ -499,18 +415,18 @@ impl Kiosk {
                     .items_center()
                     .justify_center()
                     .gap(px(12.0))
-                    .text_color(rgb(TEKST_DRUGI))
-                    .child(ikona(ikony::DOL, 30.0, NIEBIESKI))
+                    .text_color(rgb(NA_ARKUSZU_DRUGI))
+                    .child(ikona(ikony::DOL, 30.0, styl::ARKUSZ_AKCENT))
                     .child("Ta odbitka jest wyższa niż ekran. Dolnej części nie widać")
             }));
-        let kartka = div().size_full().rounded(px(4.0)).shadow(cien()).child(tresc).with_spring(
+        let kartka = div().size_full().text_color(rgb(NA_ARKUSZU)).rounded(px(4.0)).shadow(cien()).child(tresc).with_spring(
             ("wybor-odbitki", i),
             SpringAnimation::new(ZAZNACZENIE).to(if ogladana { 1.0 } else { 0.0 }),
             move |kartka, t| {
-                let tlo = if pod_palcem { rgb(WCISNIETY) } else { posredni(POWIERZCHNIA, NIEBIESKI_JASNY, t) };
+                let tlo = if pod_palcem { rgb(ARKUSZ_WCISNIETY) } else { posredni(ARKUSZ, ARKUSZ_WYBRANY, t) };
                 // Gdy krawędź grubieje, margines maleje, więc napisy stoją w miejscu.
                 let krawedz = 2.0 + 3.0 * t;
-                kartka.bg(tlo).border(px(krawedz)).p(px((5.0 - krawedz).max(0.0))).border_color(posredni(OBRYS, NIEBIESKI, t))
+                kartka.bg(tlo).border(px(krawedz)).p(px((5.0 - krawedz).max(0.0))).border_color(posredni(ARKUSZ_OBRYS, styl::RAMKA_ODBITKI, t))
             },
         );
         // Odbitki wchodzą jedna po drugiej, od najmniejszej. Widać, że to osobne kartki.
@@ -535,20 +451,16 @@ impl Kiosk {
         let pole = div()
             .flex_none()
             .h(px(POLE_PAPIEROW))
-            .px(px(MARGINES))
+            .px(px(32.0))
             .flex()
-            .items_center()
-            .overflow_hidden()
-            .bg(rgb(POWIERZCHNIA))
-            .border_t_1()
-            .border_color(rgb(LINIA));
+            .items_center();
         let Some((i, f)) = ogladana else {
             return pole
                 .justify_center()
                 .gap(px(16.0))
                 .text_size(px(DUZE))
                 .text_color(rgb(TEKST_DRUGI))
-                .child(ikona(ikony::PALEC, 40.0, NIEBIESKI))
+                .child(ikona(ikony::PALEC, 40.0, ZNAK))
                 .child("Dotknij odbitki, a tutaj pojawi się wybór papieru");
         };
         let kolumny = produkty::kolumny(std::slice::from_ref(f));
@@ -565,7 +477,7 @@ impl Kiosk {
                         .whitespace_nowrap()
                         .child(if nr == 0 { nazwa_grupy(ramka) } else { "" }),
                 )
-                .children(f.produkt(papier, ramka).map(|p| self.papier(p, false, cx)))
+                .children(f.produkt(papier, ramka).map(|p| self.papier(p, PRZYCISK, false, cx)))
         });
         let wejscie = Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint());
         pole.child(
@@ -574,7 +486,7 @@ impl Kiosk {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .child(nazwa_formatu(f, 34.0).w(px(NAZWA)))
+                .child(nazwa_formatu(f, 34.0, TEKST_DRUGI).w(px(NAZWA)))
                 .child(papiery)
                 .with_animation(("papiery", i), wejscie, |d, t| d.opacity(t).mt(px((1.0 - t) * 28.0))),
         )

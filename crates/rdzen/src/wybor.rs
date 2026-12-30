@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 pub type ZdjecieId = u32;
 
 pub const NAJWIECEJ_FORMATOW: usize = 3;
+/// Liczba sztuk musi się zmieścić w trzech cyfrach nazwy zdjęcia dla maszyny.
 const NAJWIECEJ_SZTUK: u32 = 999;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +119,8 @@ mod testy {
             cena: Grosze(cena),
             dluzszy_mm: 152.0,
             krotszy_mm: 100.0,
+            tiraz: 1,
+            jakosc_jpg: 90,
         }
     }
 

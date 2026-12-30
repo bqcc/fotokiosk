@@ -1,0 +1,15 @@
+[package]
+name = "zlecenia"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rdzen.workspace = true
+obraz.workspace = true
+jiff.workspace = true
+getrandom.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+image.workspace = true

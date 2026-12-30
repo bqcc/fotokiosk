@@ -37,9 +37,21 @@ pub struct Produkt {
     pub cena: Grosze,
     pub dluzszy_mm: f32,
     pub krotszy_mm: f32,
+    /// Numer tego produktu na serwerze maszyny (`TirageId`). Zawsze w parze z kanałem.
+    pub tiraz: u32,
+    pub jakosc_jpg: u8,
 }
 
+/// Rozdzielczość papieru podana w instrukcji serwera maszyny.
+const DPI: f64 = 320.0;
+
 impl Produkt {
+    /// Dłuższy i krótszy bok odbitki w pikselach.
+    pub fn piksele(&self) -> (u32, u32) {
+        let px = |mm: f32| (f64::from(mm) * DPI / 25.4).round() as u32;
+        (px(self.dluzszy_mm), px(self.krotszy_mm))
+    }
+
     /// Szerokość / wysokość odbitki ułożonej tak jak zdjęcie.
     pub fn proporcja(&self, zdjecie_poziome: bool) -> f32 {
         if zdjecie_poziome {
@@ -113,16 +125,18 @@ pub fn formaty(produkty: &[Produkt]) -> Vec<Format<'_>> {
 /// Kanały ze znacznikiem Szablon=tak lub Pewne=nie są pomijane.
 pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, String> {
     let mut wymiary = HashMap::new();
-    let tabela = Tabela::nowa("kanaly.csv", kanaly_csv, &["Kanal", "SzerokoscMm", "DlugoscMm"])?;
+    let tabela = Tabela::nowa("kanaly.csv", kanaly_csv, &["Kanal", "SzerokoscMm", "DlugoscMm", "JakoscJpg"])?;
     for (nr, pola) in &tabela.wiersze {
         let blad = |co| format!("kanaly.csv, wiersz {nr}: {co}");
-        let kanal: Kanal = pola[0].parse().map_err(|_| blad("zły kanał"))?;
+        let kanal = kanal(&pola[0]).ok_or_else(|| blad("zły kanał"))?;
         let a: f32 = pola[1].parse().map_err(|_| blad("zła szerokość"))?;
         let b: f32 = pola[2].parse().map_err(|_| blad("zła długość"))?;
         if !(20.0..=2000.0).contains(&a) || !(20.0..=2000.0).contains(&b) {
             return Err(blad("wymiar poza zakresem 20-2000 mm"));
         }
-        if wymiary.insert(kanal, (a.max(b), a.min(b))).is_some() {
+        let jakosc = pola[3].parse().ok().filter(|j| (1..=100).contains(j));
+        let jakosc = jakosc.ok_or_else(|| blad("jakość JPG ma być od 1 do 100"))?;
+        if wymiary.insert(kanal, (a.max(b), a.min(b), jakosc)).is_some() {
             return Err(blad("powtórzony kanał"));
         }
     }
@@ -131,7 +145,7 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
     let tabela = Tabela::nowa(
         "produkty-spc.csv",
         produkty_csv,
-        &["Kanal", "Format", "Papier", "Ramka", "Cena", "Szablon", "Pewne"],
+        &["Kanal", "Format", "Papier", "Ramka", "Cena", "Szablon", "Pewne", "TirageId"],
     )?;
     for (nr, pola) in &tabela.wiersze {
         let blad = |co: &str| format!("produkty-spc.csv, wiersz {nr}: {co}");
@@ -143,7 +157,7 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
         if tak_nie(&pola[5], "Szablon")? || !tak_nie(&pola[6], "Pewne")? {
             continue;
         }
-        let kanal: Kanal = pola[0].parse().map_err(|_| blad("zły kanał"))?;
+        let kanal = kanal(&pola[0]).ok_or_else(|| blad("zły kanał"))?;
         if produkty.iter().any(|p| p.kanal == kanal) {
             return Err(blad("powtórzony kanał"));
         }
@@ -155,7 +169,7 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
         if produkty.iter().any(|p| p.format == pola[1] && p.papier == pola[2] && p.biala_ramka == biala_ramka) {
             return Err(blad("ten format, papier i ramka są już w innym wierszu"));
         }
-        let &(dluzszy_mm, krotszy_mm) = wymiary
+        let &(dluzszy_mm, krotszy_mm, jakosc_jpg) = wymiary
             .get(&kanal)
             .ok_or_else(|| blad("tego kanału nie ma w kanaly.csv"))?;
         produkty.push(Produkt {
@@ -166,6 +180,8 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
             cena: Grosze::z_tekstu(&pola[4]).ok_or_else(|| blad("zła cena, ma być np. 1,00"))?,
             dluzszy_mm,
             krotszy_mm,
+            tiraz: pola[7].parse().ok().filter(|&t| t > 0).ok_or_else(|| blad("zły TirageId"))?,
+            jakosc_jpg,
         });
     }
     if produkty.is_empty() {
@@ -176,6 +192,11 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
         pole(a).total_cmp(&pole(b)).then(a.kanal.cmp(&b.kanal))
     });
     Ok(produkty)
+}
+
+/// W nazwie zdjęcia dla maszyny jest miejsce na dokładnie trzy cyfry.
+fn kanal(tekst: &str) -> Option<Kanal> {
+    tekst.parse().ok().filter(|k| (1..=999).contains(k))
 }
 
 /// Prosty CSV: średnik, opcjonalne cudzysłowy, nagłówek decyduje o kolejności pól.
@@ -227,6 +248,9 @@ mod testy {
         // 18x24 ma w pliku strony w odwrotnej kolejności niż 10x15.
         let p80 = p.iter().find(|p| p.kanal == 80).unwrap();
         assert_eq!((p80.dluzszy_mm, p80.krotszy_mm), (240.0, 178.0));
+        // Pary kanał i TirageId oraz piksele, z którymi maszyna wydrukowała zlecenia próbne.
+        assert_eq!((p203.tiraz, p203.jakosc_jpg, p203.piksele()), (55445, 90, (1915, 1260)));
+        assert_eq!((p80.tiraz, p80.piksele()), (63970, (3024, 2243)));
     }
 
     #[test]
@@ -255,6 +279,10 @@ mod testy {
         assert!(blad("\"202\"", "\"201\"").contains("powtórzony"));
         assert!(blad("\"202\"", "\"300\"").contains("nie ma w kanaly.csv"));
         assert!(blad("\"Cena\"", "\"Koszt\"").contains("brak kolumny Cena"));
+        assert!(blad("\"63970\"", "\"\"").contains("wiersz 2: zły TirageId"));
+        assert!(blad("\"202\"", "\"1202\"").contains("zły kanał"));
+        let jakosc = KANALY.replacen(";90", ";0", 1);
+        assert!(wczytaj(PRODUKTY, &jakosc).unwrap_err().contains("wiersz 2: jakość JPG"));
         assert!(blad("\"21x30\";\"mat\"", "\"21x30\";\"błysk\"").contains("są już w innym wierszu"));
     }
 

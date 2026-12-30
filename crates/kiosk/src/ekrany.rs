@@ -1,4 +1,6 @@
-//! Ekrany złożone z części z `czesci`. Tu nie ma żadnych decyzji: stan zmienia `aplikacja`.
+//! Części ekranów: przyciski z działaniem, lista zdjęć, ścieżka folderów, pytania. Jak są
+//! ułożone na ekranie, mówi `styl/panel.rs`.
+//! Tu nie ma żadnych decyzji: stan zmienia `aplikacja`.
 
 use crate::{
     aplikacja::{BRZEG_SUWAKA, Ekran, Kiosk, Okno, SUWAK, Sortowanie, UCHWYT_SUWAKA},
@@ -6,11 +8,12 @@ use crate::{
     dotyk::Faza,
     ikony::{self, ikona},
     motyw::*,
+    styl::{self, Stan},
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollEvent, SharedString, Window, canvas, div, ease_out_quint,
-    img, prelude::*, px, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Render, ScrollEvent, SharedString, Window, canvas, div,
+    ease_out_quint, img, prelude::*, px, relative, rgb, rgba,
 };
 use nosniki::{Nosnik, Rodzaj};
 use rdzen::{
@@ -29,7 +32,7 @@ pub fn zdjec(ile: usize) -> String {
     odmien(ile as u64, "zdjęcie", "zdjęcia", "zdjęć")
 }
 
-fn sztuk(ile: u32) -> String {
+pub fn sztuk(ile: u32) -> String {
     odmien(ile.into(), "sztuka", "sztuki", "sztuk")
 }
 
@@ -40,7 +43,7 @@ impl Render for Kiosk {
         }
         cx.global::<Dotykane>().zapomnij_miejsca();
         let ekran = match self.ekran {
-            Ekran::Start => self.start(cx),
+            Ekran::Start => self.start(window, cx),
             Ekran::Format => self.wybor_formatu(window, cx),
             Ekran::Zdjecia => self.lista_zdjec(window, cx),
         };
@@ -54,7 +57,6 @@ impl Render for Kiosk {
             .child(ekran)
             .children(self.okno.map(|o| self.okno_pytania(o, cx)))
             .children(self.pomiar.is_some().then(|| {
-                // Rysowane na końcu, więc mierzy całą klatkę.
                 let kiosk = cx.entity();
                 canvas(
                     |_, _, _| {},
@@ -68,130 +70,67 @@ impl Render for Kiosk {
 }
 
 impl Kiosk {
-    // ---- 1. start
+    // ---- przyciski, które na każdym ekranie robią to samo
 
-    fn start(&self, cx: &mut Context<Self>) -> AnyElement {
-        let sa_nosniki = !self.nosniki.is_empty();
-        let opis = if sa_nosniki {
-            "Dotknij nośnika ze zdjęciami do wydruku."
-        } else {
-            "Podłącz pendrive, kartę pamięci albo dysk USB. Zdjęcia otworzą się same."
+    pub fn przycisk_zakoncz(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("wroc", "Zakończ", Wyglad::Zwykly).ikona_przed(ikony::KRZYZYK).klik(cx.listener(
+            |k, _, _, cx| {
+                k.okno = Some(Okno::CzyZakonczyc);
+                cx.notify();
+            },
+        ))
+    }
+
+    pub fn przycisk_formaty(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("formaty-wroc", "Formaty", Wyglad::Zwykly)
+            .ikona_przed(ikony::LEWO)
+            .klik(cx.listener(|k, _, _, cx| k.przejdz(Ekran::Format, cx)))
+    }
+
+    pub fn przycisk_do_zdjec(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("dalej", "Dalej: zdjęcia", Wyglad::Dalej)
+            .ikona_po(ikony::PRAWO)
+            .wylaczony(self.formaty.is_empty())
+            .klik(cx.listener(|k, _, _, cx| {
+                if k.formaty.is_empty() {
+                    k.zwroc_uwage(cx);
+                } else {
+                    k.przejdz(Ekran::Zdjecia, cx);
+                }
+            }))
+    }
+
+    pub fn przycisk_podsumowania(&self, suma: &Suma, cx: &mut Context<Self>) -> Przycisk {
+        let nieczynne = suma.sztuki == 0 || self.przywracanie();
+        Przycisk::nowy("podsumowanie", "Dalej", Wyglad::Dalej)
+            .ikona_po(ikony::PRAWO)
+            .wylaczony(nieczynne)
+            .klik(cx.listener(move |k, _, _, cx| {
+                if nieczynne {
+                    k.zwroc_uwage(cx);
+                } else {
+                    k.okno = Some(Okno::Podsumowanie);
+                    cx.notify();
+                }
+            }))
+    }
+
+    pub fn zakladki_kolejnosci(&self, cx: &mut Context<Self>) -> Div {
+        let sort = |id: &'static str, znak, tekst: &'static str, s: Sortowanie, cx: &mut Context<Self>| {
+            zakladka(id, Some(znak), tekst, self.sortowanie == s, cx)
+                .on_click(cx.listener(move |k, _, _, cx| k.ustaw_sortowanie(s, cx)))
         };
-        let lewa = div()
-            .w(px(880.0))
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .child(
-                div()
-                    .text_size(px(POWITANIE))
-                    .line_height(px(104.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Odbitki ze zdjęć"),
-            )
-            .child(
-                div()
-                    .max_w(px(760.0))
-                    .text_size(px(36.0))
-                    .line_height(px(50.0))
-                    .text_color(rgb(TEKST_DRUGI))
-                    .child(opis),
-            )
-            .child(if sa_nosniki { self.lista_nosnikow(cx) } else { obslugiwane_nosniki() });
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(64.0))
-            .px(px(64.0))
-            .child(lewa)
-            .child(img(ikony::ODBITKI.clone()).flex_none().w(px(840.0)).h(px(800.0)))
-            .into_any_element()
+        styl::grupa()
+            .child(sort("najnowsze", ikony::KALENDARZ, "Najnowsze", Sortowanie::Najnowsze, cx))
+            .child(sort("foldery", ikony::FOLDER, "Foldery", Sortowanie::Foldery, cx))
     }
 
-    fn lista_nosnikow(&self, cx: &mut Context<Self>) -> AnyElement {
-        let jeden = self.nosniki.len() == 1;
-        div()
-            .id("nosniki")
-            .mt(px(24.0))
-            .max_h(px(560.0))
-            .overflow_y_scroll()
-            .child(div().flex().flex_wrap().gap(px(20.0)).children(self.nosniki.iter().enumerate().map(|(i, nosnik)| {
-                let (tytul, opis) = opis_nosnika(nosnik);
-                let id: SharedString = format!("nosnik{i}").into();
-                let tlo = if wcisniety(&id, cx) { WCISNIETY } else { POWIERZCHNIA };
-                let nosnik = nosnik.clone();
-                div()
-                    .id(id.clone())
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(20.0))
-                    .w(px(if jeden { 760.0 } else { 430.0 }))
-                    .h(px(136.0))
-                    .px(px(24.0))
-                    .rounded(px(PROMIEN_KARTY))
-                    .border(px(3.0))
-                    .border_color(rgb(NIEBIESKI))
-                    .bg(rgb(tlo))
-                    .active(|s| s.bg(rgb(WCISNIETY)))
-                    .child(kolo(ikona_nosnika(nosnik.rodzaj), 84.0, NIEBIESKI_JASNY, NIEBIESKI))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_size(px(DUZE)).font_weight(FontWeight::SEMIBOLD).truncate().child(tytul))
-                            .child(div().text_color(rgb(TEKST_DRUGI)).truncate().child(opis)),
-                    )
-                    .child(ikona(ikony::PRAWO, 40.0, NIEBIESKI))
-                    .child(miejsce(id, true))
-                    .on_click(cx.listener(move |k, _, window, cx| k.otworz(nosnik.clone(), window, cx)))
-            })))
-            .into_any_element()
-    }
-
-    // ---- 2. zdjęcia
-
-    pub fn ile_zdjec(&self) -> String {
-        if self.lista_gotowa { zdjec(self.zdjecia.len()) } else { format!("szukam: {}", self.zdjecia.len()) }
-    }
-
-    fn lista_zdjec(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let widoczne = self.klatka(window, cx);
-        let suma = self.wybor.suma(&self.wybrane_produkty());
-        let pusto = self.kolejnosc.is_empty() && self.zawartosc.foldery.is_empty();
-        let foldery = self.sortowanie == Sortowanie::Foldery;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.belka_zdjec(cx))
-            .children((self.formaty.len() > 1).then(|| self.przelacznik_formatow(cx)))
-            .children(foldery.then(|| self.sciezka(cx)))
-            .children(self.komunikat().map(ostrzezenie))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(self.wejscie(self.pole_listy.clone(), cx))
-                    .child(self.kafelki(widoczne.clone()))
-                    .children(self.suwak(widoczne.start))
-                    .children(pusto.then(|| self.pusta_lista())),
-            )
-            .child(self.podsumowanie_na_dole(suma, cx))
-            .into_any_element()
-    }
-
-    fn belka_zdjec(&self, cx: &mut Context<Self>) -> Div {
+    pub fn przyciski_wielkosci(&self, wysokosc: f32, cx: &mut Context<Self>) -> Div {
         let teraz = self.wielkosc;
         let wielkosc = |id: &'static str, znak: &'static str, nowe: usize, cx: &mut Context<Self>| {
             Przycisk::nowy(id, "", Wyglad::Zwykly)
                 .ikona_przed(znak)
-                .wysokosc(68.0)
+                .wysokosc(wysokosc)
                 .szerokosc(84.0)
                 .wylaczony(!WIELKOSCI.contains(&nowe))
                 .klik(cx.listener(move |k, _, _, cx| {
@@ -199,51 +138,42 @@ impl Kiosk {
                     cx.notify();
                 }))
         };
-        let sort = |id: &'static str, znak, tekst: &'static str, s: Sortowanie, cx: &mut Context<Self>| {
-            zakladka(id, Some(znak), tekst, self.sortowanie == s, cx)
-                .on_click(cx.listener(move |k, _, _, cx| k.ustaw_sortowanie(s, cx)))
-        };
-        belka_ze_srodkiem(
-            div().child(tytul_ekranu("Zaznacz zdjęcia", format!("Krok 2 z 3, {}", self.ile_zdjec()))).child(
-                grupa()
-                    .child(sort("najnowsze", ikony::KALENDARZ, "Najnowsze", Sortowanie::Najnowsze, cx))
-                    .child(sort("foldery", ikony::FOLDER, "Foldery", Sortowanie::Foldery, cx)),
-            ),
-            div()
-                .child(div().text_color(rgb(TEKST_DRUGI)).child("Wielkość zdjęć"))
-                .child(wielkosc("mniejsze", ikony::LUPA_MINUS, teraz + 1, cx))
-                .child(wielkosc("wieksze", ikony::LUPA_PLUS, teraz - 1, cx)),
-        )
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.0))
+            .child(wielkosc("mniejsze", ikony::LUPA_MINUS, teraz + 1, cx))
+            .child(wielkosc("wieksze", ikony::LUPA_PLUS, teraz - 1, cx))
     }
 
     /// Który z wybranych formatów dostaje następne zaznaczone zdjęcie.
-    fn przelacznik_formatow(&self, cx: &mut Context<Self>) -> Div {
-        gorna_belka().child(div().flex_none().text_color(rgb(TEKST_DRUGI)).child("Zaznaczam na:")).child(
-            grupa().children(self.formaty.iter().enumerate().map(|(i, &kanal)| {
-                let produkt = self.produkt(kanal);
-                let wybrany = i == self.format;
-                let sztuki = self.wybor.suma(std::slice::from_ref(produkt)).sztuki;
-                zakladka(format!("f{kanal}"), wybrany.then_some(ikony::PTASZEK), produkt.nazwa(), wybrany, cx)
-                    .children((sztuki > 0).then(|| {
-                        div()
-                            .min_w(px(40.0))
-                            .px(px(10.0))
-                            .rounded_full()
-                            .text_center()
-                            .bg(rgb(if wybrany { POWIERZCHNIA } else { NIEBIESKI_JASNY }))
-                            .text_color(rgb(NIEBIESKI))
-                            .child(sztuki.to_string())
-                    }))
-                    .on_click(cx.listener(move |k, _, _, cx| {
-                        k.format = i;
-                        cx.notify();
-                    }))
-            })),
-        )
+    pub fn zakladki_formatow(&self, cx: &mut Context<Self>) -> Div {
+        styl::grupa().children(self.formaty.iter().enumerate().map(|(i, &kanal)| {
+            let produkt = self.produkt(kanal);
+            let wybrany = i == self.format;
+            let sztuki = self.wybor.suma(std::slice::from_ref(produkt)).sztuki;
+            let (tlo, kolor) = if wybrany { (NA_WYBRANYM, WYBRANE) } else { (WYBRANE_JASNE, ZNAK) };
+            zakladka(format!("f{kanal}"), wybrany.then_some(ikony::PTASZEK), produkt.nazwa(), wybrany, cx)
+                .children((sztuki > 0).then(|| {
+                    div()
+                        .min_w(px(40.0))
+                        .px(px(10.0))
+                        .rounded_full()
+                        .text_center()
+                        .bg(rgb(tlo))
+                        .text_color(rgb(kolor))
+                        .child(sztuki.to_string())
+                }))
+                .on_click(cx.listener(move |k, _, _, cx| {
+                    k.format = i;
+                    cx.notify();
+                }))
+        }))
     }
 
     /// Droga od nośnika do otwartego folderu. Dotknięcie każdego miejsca wraca do niego.
-    fn sciezka(&self, cx: &mut Context<Self>) -> Div {
+    pub fn sciezka(&self, cx: &mut Context<Self>) -> Div {
         let poziom = self.otwarty.len();
         let mut droga = div().flex_1().min_w_0().flex().items_center().gap(px(6.0));
         for (nr, okruszek) in okruszki(poziom).into_iter().enumerate() {
@@ -258,12 +188,8 @@ impl Kiosk {
             let tutaj = dokad == poziom;
             let znak = znak.or(tutaj.then_some(ikony::FOLDER));
             let id: SharedString = format!("sciezka{dokad}").into();
-            let kolor = if tutaj { TEKST } else { NIEBIESKI };
-            let tlo = match (tutaj, wcisniety(&id, cx)) {
-                (true, _) => POWIERZCHNIA,
-                (_, true) => WCISNIETY,
-                _ => NIEBIESKI_JASNY,
-            };
+            let skorka = styl::przycisk(Wyglad::Zwykly, if wcisniety(&id, cx) { Stan::Wcisniety } else { Stan::Zwykly });
+            let kolor = if tutaj { TEKST } else { skorka.kolor };
             droga = droga
                 .when(nr > 0, |d| d.child(ikona(ikony::WGLAB, 26.0, TEKST_DRUGI)))
                 .child(
@@ -273,18 +199,17 @@ impl Kiosk {
                         .min_w(px(64.0))
                         .max_w(px(420.0))
                         // Długie nazwy skracają się po równo, ale początek drogi zawsze widać.
-                        .when(dokad == 0, |d| d.flex_none().max_w(px(280.0)))
+                        .when(dokad == 0, |d| d.flex_none().max_w(px(330.0)))
                         .h(px(56.0))
                         .px(px(if tutaj { 8.0 } else { 18.0 }))
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(12.0))
-                        .rounded(px(PROMIEN - 4.0))
-                        .bg(rgb(tlo))
-                        .text_color(rgb(kolor))
+                        .rounded(px(styl::promien_przycisku(56.0)))
+                        .map(|d| if tutaj { d.text_color(rgb(TEKST)) } else { ubierz(d, skorka) })
                         .font_weight(if tutaj { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
-                        .children(znak.map(|z| ikona(z, 28.0, NIEBIESKI)))
+                        .children(znak.map(|z| ikona(z, 28.0, if tutaj { ZNAK } else { kolor })))
                         .child(div().min_w_0().truncate().child(napis))
                         .when(!tutaj, |d| {
                             d.child(miejsce(id, false))
@@ -292,12 +217,50 @@ impl Kiosk {
                         }),
                 );
         }
-        gorna_belka().h(px(72.0)).child(droga).children((poziom > 0).then(|| {
+        droga
+    }
+
+    pub fn przycisk_folder_wyzej(&self, cx: &mut Context<Self>) -> Option<Przycisk> {
+        let poziom = self.otwarty.len();
+        (poziom > 0).then(|| {
             Przycisk::nowy("folder-wyzej", "Folder wyżej", Wyglad::Zwykly)
                 .ikona_przed(ikony::GORA)
                 .wysokosc(56.0)
                 .klik(cx.listener(move |k, _, _, cx| k.wroc_do_folderu(poziom - 1, cx)))
-        }))
+        })
+    }
+
+    // ---- napisy
+
+    pub fn ile_zdjec(&self) -> String {
+        if self.lista_gotowa { zdjec(self.zdjecia.len()) } else { format!("szukam: {}", self.zdjecia.len()) }
+    }
+
+    /// Ostatnie słowo o liczbie: „3 zdjęcia, 5 sztuk”.
+    pub fn opis_sumy(suma: &Suma) -> String {
+        format!("{}, {}", zdjec(suma.zdjecia), sztuk(suma.sztuki))
+    }
+
+    /// Co klient może teraz zrobić na liście zdjęć.
+    pub fn wskazowka_zdjec(&self, suma: &Suma) -> (&'static str, &'static str) {
+        let pusto = suma.sztuki == 0;
+        let ramka = self.aktywne.is_some_and(|id| self.kadr(id).is_some());
+        let sa_foldery = !self.zawartosc.foldery.is_empty();
+        if self.kolejnosc.is_empty() && sa_foldery {
+            (ikony::FOLDER, "Dotknij folderu, żeby zobaczyć, co w nim jest")
+        } else if self.przywracanie() {
+            (ikony::ZEGAR, "Szukam zdjęć z odłożonego zlecenia. Poczekaj chwilę")
+        } else if pusto && sa_foldery {
+            (ikony::PALEC, "Otwórz folder albo dotknij zdjęcia, które chcesz wydrukować")
+        } else if self.kolejnosc.is_empty() {
+            (ikony::INFORMACJA, "Zdjęcia pojawią się tutaj")
+        } else if pusto {
+            (ikony::PALEC, "Dotknij zdjęcia, które chcesz wydrukować")
+        } else if ramka {
+            (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr")
+        } else {
+            (ikony::PALEC, "Dotknij następnego zdjęcia albo naciśnij Dalej")
+        }
     }
 
     pub fn klopot_z_nosnikiem(&self) -> Option<&'static str> {
@@ -310,7 +273,7 @@ impl Kiosk {
         }
     }
 
-    fn komunikat(&self) -> Option<String> {
+    pub fn komunikat(&self) -> Option<String> {
         if let Some(klopot) = self.klopot_z_nosnikiem() {
             return Some(klopot.into());
         }
@@ -324,6 +287,39 @@ impl Kiosk {
         })
     }
 
+    /// Data zdjęcia, a w folderze nazwa pliku. `dlugi`: jest miejsce na miesiąc słowem.
+    pub fn podpis(&self, id: ZdjecieId, dlugi: bool) -> String {
+        let plik = &self.zdjecia[id as usize];
+        match self.sortowanie {
+            Sortowanie::Najnowsze => match nosniki::dzien(plik.zmieniony) {
+                Some((rok, miesiac, dzien)) if dlugi && (1..=12).contains(&miesiac) => {
+                    format!("{dzien} {} {rok}", MIESIACE[miesiac as usize - 1])
+                }
+                Some((rok, miesiac, dzien)) => format!("{dzien}.{miesiac:02}.{rok}"),
+                None => String::new(),
+            },
+            Sortowanie::Foldery => {
+                plik.sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+        }
+    }
+
+    // ---- lista zdjęć
+
+    /// Wszystko, co leży na zdjęciach: dotyk, suwak i napis, gdy nic nie ma. Same zdjęcia rysuje
+    /// `kafelki`.
+    pub fn pole_zdjec(&self, pierwsze: usize, cx: &mut Context<Self>) -> Div {
+        let pusto = self.kolejnosc.is_empty() && self.zawartosc.foldery.is_empty();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.wejscie(self.pole_listy.clone(), cx))
+            .children(self.suwak(pierwsze))
+            .children(pusto.then(|| self.pusta_lista()))
+    }
+
     fn pusta_lista(&self) -> Div {
         let tekst = if self.lista_gotowa { "Nie ma tu zdjęć do pokazania" } else { "Szukam zdjęć…" };
         div()
@@ -334,67 +330,8 @@ impl Kiosk {
             .items_center()
             .justify_center()
             .gap(px(24.0))
-            .child(kolo(ikony::ZDJECIA, 120.0, NIEBIESKI_JASNY, NIEBIESKI))
+            .child(kolo(ikony::ZDJECIA, 120.0, WYBRANE_JASNE, ZNAK))
             .child(div().text_size(px(NAGLOWEK)).text_color(rgb(TEKST_DRUGI)).child(tekst))
-    }
-
-    fn podsumowanie_na_dole(&self, suma: Suma, cx: &mut Context<Self>) -> Div {
-        let pusto = suma.sztuki == 0;
-        let ramka = self.aktywne.is_some_and(|id| self.kadr(id).is_some());
-        let sa_foldery = !self.zawartosc.foldery.is_empty();
-        let (znak, wskazowka) = if self.kolejnosc.is_empty() && sa_foldery {
-            (ikony::FOLDER, "Dotknij folderu, żeby zobaczyć, co w nim jest")
-        } else if pusto && sa_foldery {
-            (ikony::PALEC, "Otwórz folder albo dotknij zdjęcia, które chcesz wydrukować")
-        } else if self.kolejnosc.is_empty() {
-            (ikony::INFORMACJA, "Zdjęcia pojawią się tutaj")
-        } else if pusto {
-            (ikony::PALEC, "Dotknij zdjęcia, które chcesz wydrukować")
-        } else if ramka {
-            (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr")
-        } else {
-            (ikony::PALEC, "Dotknij następnego zdjęcia albo naciśnij Dalej")
-        };
-        dolna_belka()
-            .child(Przycisk::nowy("formaty-wroc", "Formaty", Wyglad::Zwykly).ikona_przed(ikony::LEWO).klik(
-                cx.listener(|k, _, _, cx| k.przejdz(Ekran::Format, cx)),
-            ))
-            .child(podpowiedz(znak, wskazowka, self.uwaga))
-            .children((!pusto).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .items_end()
-                    .child(
-                        div()
-                            .text_size(px(TYTUL))
-                            .line_height(px(48.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(suma.cena.to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(DROBNE))
-                            .line_height(px(28.0))
-                            .text_color(rgb(TEKST_DRUGI))
-                            .child(format!("{}, {}", zdjec(suma.zdjecia), sztuk(suma.sztuki))),
-                    )
-            }))
-            .child(
-                Przycisk::nowy("podsumowanie", "Dalej", Wyglad::Dalej)
-                    .ikona_po(ikony::PRAWO)
-                    .szerokosc(240.0)
-                    .wylaczony(pusto)
-                    .klik(cx.listener(move |k, _, _, cx| {
-                        if pusto {
-                            k.zwroc_uwage(cx);
-                        } else {
-                            k.okno = Some(Okno::Podsumowanie);
-                            cx.notify();
-                        }
-                    })),
-            )
     }
 
     /// Niewidoczna warstwa: zapamiętuje w `pole` miejsce listy i zbiera ruchy myszy.
@@ -441,23 +378,6 @@ impl Kiosk {
         .inset_0()
     }
 
-    /// Data zdjęcia, a w folderze nazwa pliku. `dlugi`: jest miejsce na miesiąc słowem.
-    pub fn podpis(&self, id: ZdjecieId, dlugi: bool) -> String {
-        let plik = &self.zdjecia[id as usize];
-        match self.sortowanie {
-            Sortowanie::Najnowsze => match nosniki::dzien(plik.zmieniony) {
-                Some((rok, miesiac, dzien)) if dlugi && (1..=12).contains(&miesiac) => {
-                    format!("{dzien} {} {rok}", MIESIACE[miesiac as usize - 1])
-                }
-                Some((rok, miesiac, dzien)) => format!("{dzien}.{miesiac:02}.{rok}"),
-                None => String::new(),
-            },
-            Sortowanie::Foldery => {
-                plik.sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            }
-        }
-    }
-
     fn suwak(&self, wskazane: usize) -> Option<Div> {
         let y = self.uchwyt_suwaka()?;
         let przewija = self.gesty.przewija();
@@ -480,7 +400,7 @@ impl Kiosk {
                         .bottom(px(BRZEG_SUWAKA))
                         .w(px(10.0))
                         .rounded_full()
-                        .bg(rgb(LINIA)),
+                        .bg(rgba(styl::SUWAK_TOR)),
                 )
                 .child(
                     div()
@@ -489,15 +409,15 @@ impl Kiosk {
                         .top(px(y))
                         .w(px(48.0))
                         .h(px(UCHWYT_SUWAKA))
-                        .rounded_full()
-                        .bg(rgb(if przewija { NIEBIESKI_WCISNIETY } else { NIEBIESKI }))
+                        .rounded(px(styl::promien_przycisku(48.0)))
+                        .bg(rgb(if przewija { styl::SUWAK_WCISNIETY } else { styl::SUWAK_UCHWYT }))
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_between()
                         .py(px(14.0))
-                        .child(ikona(ikony::GORA, 28.0, POWIERZCHNIA))
-                        .child(ikona(ikony::DOL, 28.0, POWIERZCHNIA)),
+                        .child(ikona(ikony::GORA, 28.0, styl::SUWAK_ZNAK))
+                        .child(ikona(ikony::DOL, 28.0, styl::SUWAK_ZNAK)),
                 )
                 .children(podpis.filter(|p| !p.is_empty()).map(|p| {
                     div()
@@ -509,9 +429,9 @@ impl Kiosk {
                         .flex()
                         .items_center()
                         .whitespace_nowrap()
-                        .rounded_full()
-                        .bg(rgb(TEKST))
-                        .text_color(rgb(POWIERZCHNIA))
+                        .rounded(px(styl::promien_przycisku(68.0)))
+                        .bg(rgb(styl::DYMEK.0))
+                        .text_color(rgb(styl::DYMEK.1))
                         .text_size(px(DUZE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(p)
@@ -523,19 +443,17 @@ impl Kiosk {
 
     fn okno_pytania(&self, okno: Okno, cx: &mut Context<Self>) -> AnyElement {
         let p = self.pytanie(okno);
-        let (tlo_znaku, kolor_znaku) = match p.dalej.1 {
-            Wyglad::Grozny => (CZERWONY_JASNY, CZERWONY),
-            Wyglad::Dalej => (ZIELONY_JASNY, ZIELONY),
-            _ => (NIEBIESKI_JASNY, NIEBIESKI),
+        let (tlo_znaku, kolor_znaku) = match p.dalej {
+            Some((_, Wyglad::Grozny)) => (CZERWONY_JASNY, CZERWONY),
+            _ => (styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT),
         };
-        let karta = div()
-            .w(px(920.0))
+        let karta = styl::arkusz()
+            .w(px(960.0))
             .p(px(48.0))
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .rounded(px(32.0))
-            .bg(rgb(POWIERZCHNIA))
+            .text_color(rgb(NA_ARKUSZU))
             .child(
                 div()
                     .flex()
@@ -550,14 +468,34 @@ impl Kiosk {
                                 div()
                                     .text_size(px(TYTUL))
                                     .line_height(px(52.0))
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(styl::WAGA_TYTULU)
                                     .child(p.tytul),
                             )
                             .children((okno == Okno::Podsumowanie).then(|| {
-                                div().text_color(rgb(TEKST_DRUGI)).child("Krok 3 z 3. Sprawdź, czy wszystko się zgadza")
+                                div()
+                                    .text_color(rgb(NA_ARKUSZU_DRUGI))
+                                    .child("Krok 3 z 3. Sprawdź, czy wszystko się zgadza")
                             })),
                     ),
             )
+            .children((okno == Okno::Wyslane).then(|| {
+                // Ten numer klient podaje przy odbiorze.
+                div()
+                    .py(px(20.0))
+                    .rounded(px(PROMIEN))
+                    .bg(rgb(styl::ARKUSZ_AKCENT_JASNY))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(div().text_color(rgb(NA_ARKUSZU_DRUGI)).child("Numer zlecenia"))
+                    .child(
+                        div()
+                            .text_size(px(POWITANIE + 24.0))
+                            .line_height(px(124.0))
+                            .font_weight(styl::WAGA_TYTULU)
+                            .child(format!("{:03}", self.numer_zlecenia)),
+                    )
+            }))
             .children((!p.tresc.is_empty()).then(|| {
                 div()
                     .flex()
@@ -567,24 +505,26 @@ impl Kiosk {
                     .line_height(px(40.0))
                     .children(p.tresc.into_iter().map(|t| div().child(t)))
             }))
+            .children((okno == Okno::Podsumowanie).then(|| self.miniatury_wybranych()))
             .children((okno == Okno::Podsumowanie).then(|| self.rachunek()))
+            .children((okno == Okno::Wysylanie).then(|| pasek_postepu(self.postep)))
             .child(
                 div()
                     .flex()
                     .gap(px(20.0))
                     .mt(px(12.0))
-                    .child(
-                        Przycisk::nowy(format!("zostan{}", okno as usize), p.zostan, Wyglad::Zwykly)
+                    .children(p.zostan.map(|napis| {
+                        Przycisk::nowy(format!("zostan{}", okno as usize), napis, Wyglad::Arkusz)
                             .wysokosc(88.0)
                             .rozciagniety()
-                            .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx))),
-                    )
-                    .child(
-                        Przycisk::nowy(format!("dalej{}", okno as usize), p.dalej.0, p.dalej.1)
+                            .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx)))
+                    }))
+                    .children(p.dalej.map(|(napis, wyglad)| {
+                        Przycisk::nowy(format!("dalej{}", okno as usize), napis, wyglad)
                             .wysokosc(88.0)
                             .rozciagniety()
-                            .klik(cx.listener(|k, _, window, cx| k.okno_dalej(window, cx))),
-                    ),
+                            .klik(cx.listener(|k, _, window, cx| k.okno_dalej(window, cx)))
+                    })),
             );
         // Krótkie pojawienie się: widać, że to nowe okno nad ekranem, a nie inny ekran.
         let wejscie = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
@@ -595,7 +535,7 @@ impl Kiosk {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(ZASLONA))
+            .bg(rgba(styl::ZASLONA))
             .child(
                 // Przyciski spod pytania nie mogą reagować na palec.
                 canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0(),
@@ -618,15 +558,15 @@ impl Kiosk {
                 } else {
                     Vec::new()
                 },
-                zostan: "Zostaję",
-                dalej: ("Zakończ", Wyglad::Grozny),
+                zostan: Some("Zostaję"),
+                dalej: Some(("Zakończ", Wyglad::Grozny)),
             },
             Okno::NieOdlozono => Pytanie {
                 znak: ikony::UWAGA,
                 tytul: "Nie udało się odłożyć zlecenia",
                 tresc: vec![format!("Nowe zlecenie skasuje obecne: {obecne}.")],
-                zostan: "Zostaję przy obecnym",
-                dalej: ("Skasuj i zacznij nowe", Wyglad::Grozny),
+                zostan: Some("Zostaję przy obecnym"),
+                dalej: Some(("Skasuj i zacznij nowe", Wyglad::Grozny)),
             },
             Okno::NoweZlecenie => {
                 let nazwa = self.czeka.as_ref().map(|n| opis_nosnika(n).0).unwrap_or_default();
@@ -639,8 +579,8 @@ impl Kiosk {
                     znak: ikony::PENDRIVE,
                     tytul: "Zacząć nowe zlecenie?",
                     tresc,
-                    zostan: "Zostaję przy obecnym",
-                    dalej: ("Nowe zlecenie", Wyglad::Glowny),
+                    zostan: Some("Zostaję przy obecnym"),
+                    dalej: Some(("Nowe zlecenie", Wyglad::Glowny)),
                 }
             }
             Okno::Przywrocic => {
@@ -660,18 +600,93 @@ impl Kiosk {
                     znak: ikony::ZEGAR,
                     tytul: "Wrócić do odłożonego zlecenia?",
                     tresc,
-                    zostan: "Zacznij od nowa",
-                    dalej: ("Wróć do zlecenia", Wyglad::Glowny),
+                    zostan: Some("Zacznij od nowa"),
+                    dalej: Some(("Wróć do zlecenia", Wyglad::Glowny)),
                 }
             }
             Okno::Podsumowanie => Pytanie {
                 znak: ikony::LISTA,
                 tytul: "Podsumowanie",
                 tresc: Vec::new(),
-                zostan: "Wróć do zdjęć",
-                dalej: ("Zakończ próbę", Wyglad::Glowny),
+                zostan: Some("Wróć do zdjęć"),
+                dalej: Some(match self.wysylka {
+                    Some(_) => ("Wyślij zlecenie", Wyglad::Dalej),
+                    None => ("Zakończ próbę", Wyglad::Glowny),
+                }),
             },
+            Okno::Wysylanie => Pytanie {
+                znak: ikony::ZDJECIA,
+                tytul: "Przygotowuję zdjęcia",
+                tresc: vec!["Nie odłączaj nośnika.".into()],
+                zostan: Some(if self.przerywanie() { "Przerywam…" } else { "Przerwij" }),
+                dalej: None,
+            },
+            Okno::Wyslane => Pytanie {
+                znak: ikony::PTASZEK,
+                tytul: "Zlecenie przekazane do realizacji",
+                tresc: vec![format!("Razem: {obecne}, {}", suma.cena), "Możesz odłączyć nośnik.".into()],
+                zostan: None,
+                dalej: Some(("Zakończ", Wyglad::Dalej)),
+            },
+            Okno::NieWyslano => self.niepowodzenie(),
         }
+    }
+
+    fn niepowodzenie(&self) -> Pytanie {
+        let zostaje = "Zlecenie nie zostało wysłane. Twój wybór zostaje.";
+        let zle = self.zle_zdjecia();
+        let (tytul, tresc, dalej) = if !zle.is_empty() {
+            let mut tresc = vec![zostaje.into(), "Uszkodzone pliki:".into()];
+            let nazwa = |p: &std::path::PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            tresc.extend(zle.iter().take(NAJWIECEJ_NAZW).map(nazwa));
+            if zle.len() > NAJWIECEJ_NAZW {
+                tresc.push(format!("i jeszcze {}", zdjec(zle.len() - NAJWIECEJ_NAZW)));
+            }
+            ("Tych zdjęć nie da się wydrukować", tresc, ("Usuń je z zamówienia", Wyglad::Grozny))
+        } else if self.niepowodzenie == Some(zlecenia::Blad::Nosnik) {
+            let tresc = vec![zostaje.into(), "Podłącz ten sam nośnik jeszcze raz i spróbuj ponownie.".into()];
+            ("Nie mogę odczytać nośnika", tresc, ("Spróbuj ponownie", Wyglad::Glowny))
+        } else {
+            let tresc = vec![zostaje.into(), "Spróbuj ponownie. Jeśli to nie pomoże, poproś obsługę.".into()];
+            ("Nie udało się wysłać zlecenia", tresc, ("Spróbuj ponownie", Wyglad::Glowny))
+        };
+        Pytanie { znak: ikony::UWAGA, tytul, tresc, zostan: Some("Wróć do zdjęć"), dalej: Some(dalej) }
+    }
+
+    /// Kilka pierwszych wybranych zdjęć: szybciej poznać pomyłkę po obrazku niż po liczbie.
+    fn miniatury_wybranych(&self) -> Div {
+        const MIEJSC: usize = 7;
+        let mut widziane = HashSet::new();
+        let wybrane: Vec<_> = self
+            .wybor
+            .pozycje()
+            .filter(|(id, kanal, _)| self.formaty.contains(kanal) && widziane.insert(*id))
+            .map(|(id, ..)| id)
+            .collect();
+        let ile = if wybrane.len() > MIEJSC { MIEJSC - 1 } else { wybrane.len() };
+        let pole = || {
+            div()
+                .size(px(108.0))
+                .flex_none()
+                .rounded(px(styl::ROG_ZDJECIA))
+                .overflow_hidden()
+                .bg(rgb(styl::ARKUSZ_AKCENT_JASNY))
+        };
+        let zdjecia = wybrane[..ile].iter().map(|&id| {
+            pole().children(self.podglady.daj(id).map(|w| {
+                img(w.obraz.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(styl::ROG_ZDJECIA))
+            }))
+        });
+        div().flex().gap(px(16.0)).children(zdjecia).children((wybrane.len() > ile).then(|| {
+            pole()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(DUZE))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(styl::ARKUSZ_AKCENT))
+                .child(format!("+{}", wybrane.len() - ile))
+        }))
     }
 
     /// Zamówienie wiersz po wierszu, na dole cena razem.
@@ -692,7 +707,7 @@ impl Kiosk {
             .iter()
             .map(|p| (p, self.wybor.suma(std::slice::from_ref(p))))
             .filter(|(_, s)| s.sztuki > 0)
-            .map(|(p, s)| wiersz(p.nazwa(), s.sztuki, s.cena.to_string()).border_b_1().border_color(rgb(LINIA)));
+            .map(|(p, s)| wiersz(p.nazwa(), s.sztuki, s.cena.to_string()).border_b_1().border_color(rgb(ARKUSZ_LINIA)));
         div()
             .flex()
             .flex_col()
@@ -703,12 +718,30 @@ impl Kiosk {
                     .text_size(px(36.0))
                     .font_weight(FontWeight::BOLD),
             )
-            .child(
-                ostrzezenie("To wersja próbna. Wysyłanie do maszyny powstanie w etapie 3.")
-                    .mt(px(12.0))
-                    .rounded(px(PROMIEN)),
-            )
+            .children(self.wysylka.is_none().then(|| {
+                ostrzezenie("To wersja próbna. Zlecenie nie trafi do druku.").mt(px(12.0))
+            }))
     }
+}
+
+/// Tyle nazw złych zdjęć mieści się w oknie.
+const NAJWIECEJ_NAZW: usize = 6;
+
+fn pasek_postepu((gotowe, wszystkie): (usize, usize)) -> Div {
+    let czesc = gotowe as f32 / wszystkie.max(1) as f32;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(
+            div()
+                .h(px(28.0))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgb(styl::ARKUSZ_AKCENT_JASNY))
+                .child(div().h_full().w(relative(czesc)).rounded_full().bg(rgb(styl::ARKUSZ_AKCENT))),
+        )
+        .child(div().text_color(rgb(NA_ARKUSZU_DRUGI)).child(format!("{gotowe} z {wszystkie}")))
 }
 
 struct Pytanie {
@@ -716,31 +749,15 @@ struct Pytanie {
     tytul: &'static str,
     tresc: Vec<String>,
     /// Lewy przycisk: nic się nie zmienia.
-    zostan: &'static str,
-    dalej: (&'static str, Wyglad),
+    zostan: Option<&'static str>,
+    dalej: Option<(&'static str, Wyglad)>,
 }
 
-/// Co można podłączyć. Same obrazki, bez obrysu, żeby nikt nie próbował ich naciskać.
-fn obslugiwane_nosniki() -> AnyElement {
-    let rodzaje = [(ikony::PENDRIVE, "Pendrive"), (ikony::KARTA, "Karta pamięci"), (ikony::DYSK, "Dysk USB")];
-    div()
-        .mt(px(40.0))
-        .flex()
-        .gap(px(56.0))
-        .children(rodzaje.map(|(znak, nazwa)| {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(18.0))
-                .w(px(190.0))
-                .child(kolo(znak, 144.0, NIEBIESKI_JASNY, NIEBIESKI))
-                .child(div().text_size(px(DUZE)).font_weight(FontWeight::SEMIBOLD).child(nazwa))
-        }))
-        .into_any_element()
-}
+/// Co można podłączyć.
+pub const NOSNIKI: [(&str, &str); 3] =
+    [(ikony::PENDRIVE, "Pendrive"), (ikony::KARTA, "Karta pamięci"), (ikony::DYSK, "Dysk USB")];
 
-fn ikona_nosnika(rodzaj: Rodzaj) -> &'static str {
+pub fn ikona_nosnika(rodzaj: Rodzaj) -> &'static str {
     match rodzaj {
         Rodzaj::Wymienny => ikony::PENDRIVE,
         Rodzaj::DyskUsb => ikony::DYSK,
@@ -749,7 +766,7 @@ fn ikona_nosnika(rodzaj: Rodzaj) -> &'static str {
     }
 }
 
-fn opis_nosnika(n: &Nosnik) -> (String, String) {
+pub fn opis_nosnika(n: &Nosnik) -> (String, String) {
     let rodzaj = match n.rodzaj {
         Rodzaj::Wymienny => "Pendrive lub karta",
         Rodzaj::DyskUsb => "Dysk USB",

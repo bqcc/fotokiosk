@@ -1,6 +1,6 @@
 # Fotokiosk
 
-Program na kiosk w zakładzie foto: klient podłącza nośnik, wybiera zdjęcia, format i kadr. Plan całości: [PLAN.md](PLAN.md). Co działa i co dalej: [STAN.md](STAN.md). Program na razie **nie wysyła zleceń do maszyny**.
+Program na kiosk w zakładzie foto: klient podłącza nośnik, wybiera zdjęcia, format i kadr. Plan całości: [PLAN.md](PLAN.md). Co działa i co dalej: [STAN.md](STAN.md). Zlecenia odbiera na razie tylko **udawana maszyna**. Z prawdziwą program jeszcze nie rozmawiał.
 
 ## Uruchomienie
 
@@ -21,21 +21,47 @@ cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 | `--okno` | okno zamiast pełnego ekranu |
 | `--rozmiar <szer>x<wys>` | okno o podanym wnętrzu w pikselach. `1920x1080` to rozmiar kiosku |
 | `--folder <ścieżka>` | dodaje folder na ekranie startowym |
+| `--dane <folder>` | konto, licznik i zlecenia w innym folderze niż `C:\ProgramData\Fotokiosk` |
 | `--pomiar <plik>` | z `--folder`: sam przewija listę i zapisuje wyniki do pliku |
 
 Wyjście: Alt+F4. Folder do skopiowania na kiosk tworzy `zbuduj.ps1`.
+
+Gdy obok programu leży folder `Zdjęcia pokazowe`, dwukrotne kliknięcie włącza pokaz z tymi zdjęciami. Pokaz ma własny folder danych i niczego nie wysyła.
+
+## Wysyłanie zleceń
+
+`kiosk.exe` zapisuje zlecenie na dysku, a `kiosk-serwer.exe` wydaje je maszynie, gdy ona o nie zapyta. Bez konta i licznika w folderze danych kiosk działa w wersji próbnej: pokazuje podsumowanie i niczego nie zapisuje.
+
+Cała droga z udawaną maszyną, na tym komputerze i na porcie 10690, z 2005 zdjęciami:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\proba-wysylania.ps1
+```
+
+Krótsza próba: dopisać `-Zdjec 12`. Skrypt sam rozpakowuje `kiosk-pakiet.zip`, a wyniki zostawia w `target\proba`.
+
+| Polecenie | Działanie |
+|---|---|
+| `kiosk-serwer --ustaw-konto <order.xml>` | bierze dane konta ze zlecenia SPC i zapisuje je zaszyfrowane w `konto.dat` |
+| `kiosk-serwer --ustaw-licznik <numer>` | ostatni numer użyty przez SPC. Następne zlecenie dostanie kolejny |
+| `kiosk-serwer --port <port> --maszyna <adres IP>` | wydaje zlecenia, tylko podanemu adresowi |
+
+Do każdego można dodać `--dane <folder>`. Serwer nie ma domyślnego portu ani adresu, więc uruchomiony przypadkiem niczego nie wyśle. **Serwer z portem 1069 i adresem prawdziwej maszyny oznacza druk**, dlatego wymaga osobnej zgody właściciela.
 
 ## Części
 
 | Folder | Zawartość |
 |---|---|
 | `crates/rdzen` | produkty, ceny, kadr, wybór, układ zdjęć, gesty. Bez ekranu i dysku |
-| `crates/obraz` | podglądy zdjęć |
+| `crates/obraz` | podglądy zdjęć i pliki JPG do druku |
 | `crates/nosniki` | wykrywanie nośników i lista zdjęć, tylko odczyt |
+| `crates/zlecenia` | konto, licznik, `order.xml`, foldery zleceń |
+| `crates/maszyna` | rozmowa z maszyną. W `testy` są nagrane bajty, z którymi porównują testy |
+| `crates/kiosk-serwer` | program wydający zlecenia, archiwum na 14 dni, dziennik |
 | `crates/kiosk` | ekrany (GPUI), dotyk, pamięć podglądów, zlecenia odłożone na 24 godziny (`C:\ProgramData\Fotokiosk\odlozone`) |
 | `konfiguracja` | produkty i wymiary. Program szuka tego folderu kolejno w `C:\ProgramData\Fotokiosk`, obok siebie i w bieżącym folderze |
 
-`crates/kiosk/examples/palec.rs` udaje palce i robi zrzuty okna, gdy nie ma ekranu dotykowego.
+`crates/kiosk/examples/palec.rs` udaje palce i robi zrzuty okna, gdy nie ma ekranu dotykowego. Tryb cichy nie zabiera ekranu: program zbudowany z `--features proby` leży pod innymi oknami, a `palec` działa ze zmienną `FOTOKIOSK_CICHO=1`. Takiego programu nie kopiować na kiosk.
 
 ## Potrzebne do budowania
 

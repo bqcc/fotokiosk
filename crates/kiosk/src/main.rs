@@ -11,6 +11,7 @@ mod motyw;
 mod odlozone;
 mod podglady;
 mod pomiar;
+mod styl;
 
 use aplikacja::{Ekran, Kiosk, Wiadomosc};
 use czesci::Dotykane;
@@ -18,8 +19,9 @@ use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, WindowBounds, WindowOptions, 
 use nosniki::Nosnik;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rdzen::produkty::{self, Produkt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HWND;
+use zlecenia::Wysylka;
 
 #[derive(Default)]
 struct Ustawienia {
@@ -27,10 +29,31 @@ struct Ustawienia {
     rozmiar: Option<(f32, f32)>,
     foldery: Vec<PathBuf>,
     pomiar: Option<PathBuf>,
+    /// Folder danych programu, wspólny dla wszystkich kont Windows.
+    dane: PathBuf,
+    /// Na ekranie większym niż w kiosku: okno wielkości ekranu kiosku zamiast całego ekranu.
+    pokaz: bool,
+}
+
+/// Gdy taki folder leży obok programu, dwukrotne kliknięcie uruchamia pokaz.
+const ZDJECIA_POKAZOWE: &str = "Zdjęcia pokazowe";
+
+/// Pokaz ma własny folder danych, więc nigdy nie skorzysta z ustawień wysyłania z kiosku.
+fn pokaz() -> Option<Ustawienia> {
+    let obok = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let zdjecia = obok.join(ZDJECIA_POKAZOWE);
+    let dane = obok.join("dane-probne");
+    zdjecia.is_dir().then(|| Ustawienia { foldery: vec![zdjecia], dane, pokaz: true, ..Default::default() })
 }
 
 fn ustawienia() -> Result<Ustawienia, String> {
-    let mut u = Ustawienia::default();
+    if std::env::args_os().len() == 1
+        && let Some(u) = pokaz()
+    {
+        return Ok(u);
+    }
+    let dane = std::env::var_os("ProgramData").map_or_else(std::env::temp_dir, PathBuf::from).join("Fotokiosk");
+    let mut u = Ustawienia { dane, ..Default::default() };
     let mut argumenty = std::env::args_os().skip(1);
     while let Some(a) = argumenty.next() {
         let mut wartosc = || argumenty.next().map(PathBuf::from).ok_or("Brak wartości po argumencie");
@@ -45,21 +68,17 @@ fn ustawienia() -> Result<Ustawienia, String> {
             }
             Some("--folder") => u.foldery.push(wartosc()?),
             Some("--pomiar") => u.pomiar = Some(wartosc()?),
+            Some("--dane") => u.dane = wartosc()?,
             _ => return Err(format!("Nieznany argument: {}", a.to_string_lossy())),
         }
     }
     Ok(u)
 }
 
-/// Folder danych programu, wspólny dla wszystkich kont Windows.
-fn folder_danych() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("ProgramData")?).join("Fotokiosk"))
-}
-
 /// Lista produktów z pierwszego miejsca, w którym leży folder `konfiguracja`.
-fn wczytaj_produkty() -> Result<Vec<Produkt>, String> {
+fn wczytaj_produkty(dane: &Path) -> Result<Vec<Produkt>, String> {
     let program = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
-    let folder = [folder_danych(), program, std::env::current_dir().ok()]
+    let folder = [Some(dane.into()), program, std::env::current_dir().ok()]
         .into_iter()
         .flatten()
         .map(|p| p.join("konfiguracja"))
@@ -73,17 +92,26 @@ fn wczytaj_produkty() -> Result<Vec<Produkt>, String> {
 }
 
 fn main() {
-    let przygotowane = ustawienia().and_then(|u| Ok((u, wczytaj_produkty()?)));
-    let (ustawienia, produkty) = match przygotowane {
+    let przygotuj = || -> Result<_, String> {
+        let u = ustawienia()?;
+        let produkty = wczytaj_produkty(&u.dane)?;
+        let wysylka = if u.pomiar.is_none() { Wysylka::otworz(&u.dane)? } else { None };
+        Ok((u, produkty, wysylka))
+    };
+    let (ustawienia, produkty, wysylka) = match przygotuj() {
         Ok(p) => p,
         Err(e) => return pokaz_blad(&e),
     };
     gpui_platform::application().with_assets(ikony::Zasoby).run(move |cx: &mut App| {
         cx.set_global(Dotykane::default());
+        let czcionki = styl::CZCIONKI.iter().map(|&c| std::borrow::Cow::Borrowed(c)).collect();
+        if let Err(e) = cx.text_system().add_fonts(czcionki) {
+            eprintln!("Czcionki: {e}");
+        }
         // Alt+F4 kończy program. Blokada wyjścia należy do etapu wdrożenia.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.spawn(async move |cx| {
-            if let Err(e) = uruchom(ustawienia, produkty, cx).await {
+            if let Err(e) = uruchom(ustawienia, produkty, wysylka, cx).await {
                 pokaz_blad(&e);
                 cx.update(|cx| cx.quit());
             }
@@ -92,11 +120,16 @@ fn main() {
     });
 }
 
-async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Result<(), String> {
+async fn uruchom(
+    u: Ustawienia,
+    produkty: Vec<Produkt>,
+    wysylka: Option<Wysylka>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
     let (podglady, gotowe_podglady) = podglady::Podglady::nowe();
     let (nadaj, wiadomosci) = async_channel::unbounded();
     let pomiar = u.pomiar.map(pomiar::Pomiar::nowy);
-    let odlozone = folder_danych().unwrap_or_else(std::env::temp_dir).join("odlozone");
+    let odlozone = u.dane.join("odlozone");
     let do_sprzatania = odlozone.clone();
     std::thread::spawn(move || {
         loop {
@@ -105,23 +138,28 @@ async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Re
         }
     });
 
-    let (szer, wys) = u.rozmiar.unwrap_or((1600.0, 900.0));
-    let ramka = cx.update(|cx| Bounds::centered(None, size(px(szer), px(wys)), cx));
+    let (szer, wys) = u.rozmiar.unwrap_or(if u.pokaz { (1920.0, 1080.0) } else { (1600.0, 900.0) });
+    let (ramka, w_oknie) = cx.update(|cx| {
+        let ekran = cx.primary_display().map(|e| e.bounds().size);
+        let wiekszy = ekran.is_some_and(|e| e.width > px(1920.0) && e.height > px(1120.0));
+        (Bounds::centered(None, size(px(szer), px(wys)), cx), u.w_oknie || u.pokaz && wiekszy)
+    });
     let opcje = WindowOptions {
-        window_bounds: Some(if u.w_oknie {
+        window_bounds: Some(if w_oknie {
             WindowBounds::Windowed(ramka)
         } else {
             WindowBounds::Fullscreen(ramka)
         }),
         // Kiosk ma działać tak samo płynnie, gdy okno chwilowo nie jest aktywne.
         inactive_frame_interval: None,
+        focus: cfg!(not(feature = "proby")),
         ..Default::default()
     };
     let do_aplikacji = nadaj.clone();
     let otwieranie = cx.update(|cx| {
         cx.open_window(opcje, |window, cx| {
-            window.set_window_title("Fotokiosk");
-            cx.new(|_| Kiosk::nowy(produkty, podglady, do_aplikacji, odlozone, pomiar))
+            window.set_window_title(if cfg!(feature = "proby") { "Fotokiosk próba" } else { "Fotokiosk" });
+            cx.new(|_| Kiosk::nowy(produkty, podglady, do_aplikacji, odlozone, wysylka, pomiar))
         })
     });
     let okno = otwieranie.await.map_err(|e| e.to_string())?;
@@ -132,7 +170,10 @@ async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Re
         let RawWindowHandle::Win32(uchwyt) = uchwyt.as_raw() else {
             return Err("nieznany rodzaj okna".to_string());
         };
-        dotyk::podlacz(HWND(uchwyt.hwnd.get() as *mut _), palce_nadaj)?;
+        let uchwyt = HWND(uchwyt.hwnd.get() as *mut _);
+        dotyk::podlacz(uchwyt, palce_nadaj)?;
+        #[cfg(feature = "proby")]
+        dotyk::pokaz_na_spodzie(uchwyt);
 
         kiosk.nosniki = u.foldery.into_iter().map(Nosnik::folder).collect();
         if kiosk.pomiar.is_some() {
@@ -147,7 +188,10 @@ async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Re
     })
     .map_err(|e| e.to_string())??;
 
-    nosniki::obserwuj(move |zmiana| nadaj.send_blocking(Wiadomosc::Nosniki(zmiana)).is_ok());
+    // W próbie można nie pokazywać nośników, które ktoś ma akurat podłączone.
+    if cfg!(not(feature = "proby")) || std::env::var_os("FOTOKIOSK_BEZ_NOSNIKOW").is_none() {
+        nosniki::obserwuj(move |zmiana| nadaj.send_blocking(Wiadomosc::Nosniki(zmiana)).is_ok());
+    }
 
     // Dwa źródła wiadomości, jedna droga do aplikacji. Podglądy idą paczkami, żeby
     // kilkanaście gotowych naraz oznaczało jedno rysowanie.

@@ -142,7 +142,7 @@ Domyślna zakładka „Lista”: jeden wiersz na format, w nim papiery z ceną, 
 
 ### Podgląd rzeczywisty
 
-Druga zakładka: odbitki 1:1 obok siebie, od najmniejszej, na wspólnej dolnej linii. Cztery najmniejsze widać od razu, dalsze przesuwa się palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery i ramkę.
+Druga zakładka: odbitki 1:1 obok siebie, od najmniejszej, na wspólnej dolnej linii. Trzy najmniejsze widać od razu, a po schowaniu kolumny z zamówieniem cztery. Dalsze przesuwa się palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery i ramkę.
 
 Wymiary pochodzą z milimetrów w `kanaly.csv`. Skala to 36,4 piksela na cm, z ekranu 52,5 x 29,6 cm (panel 23,8 cala). Odbitka stoi pionowo, jeśli się mieści, a większa leży. **30x40 i 30x45 są wyższe niż miejsce na ekranie**, więc ich dolnej części nie widać i mówi o tym napis. Skalę trzeba sprawdzić linijką na kiosku. Jej regulacja w panelu obsługi dojdzie w etapie 8.
 
@@ -301,8 +301,8 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 |---|---|---|
 | **1. Podstawowa aplikacja** (zrobione 30.12.2026) | Nośniki, lista i podglądy zdjęć, formaty i ceny z CSV, siatka z dotykiem, zaznaczanie, sztuki, ramka kadru. **Bez portu 1069 i bez zleceń** | Przewijanie 5000 zdjęć jest płynne, ramka zachowuje się jak w części 6 |
 | **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Zostało: obejrzenie wyglądu na kiosku, sprawdzenie wielkości 1:1 linijką, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
-| **3. Wysyłanie** | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
-| **4. Pełna droga klienta** | Przegląd wybranych, podsumowanie, wysłanie | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
+| **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
+| **4. Pełna droga klienta** | Przegląd wybranych. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** | Cały ekran, obrót, powiększenie, pełny kadr z białymi paskami | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** | Android z podziałem, iPhone, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |

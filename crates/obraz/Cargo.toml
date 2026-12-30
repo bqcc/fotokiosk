@@ -5,7 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+rdzen.workspace = true
 turbojpeg.workspace = true
 fast_image_resize.workspace = true
 kamadak-exif.workspace = true
 image.workspace = true
+jiff.workspace = true
+moxcms.workspace = true

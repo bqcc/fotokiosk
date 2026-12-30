@@ -4,6 +4,9 @@
 //!
 //! Współrzędne w pikselach wnętrza okna, czas w milisekundach. Przed każdym dotknięciem
 //! sprawdza, czy pod palcem naprawdę jest Fotokiosk, więc nie dotknie innego programu.
+//!
+//! Tryb cichy (zmienna FOTOKIOSK_CICHO=1, program zbudowany z `--features proby`): palce idą
+//! wiadomościami prosto do okna, które może leżeć pod innymi. Nic nie zabiera ekranu.
 
 use std::{thread::sleep, time::{Duration, Instant}};
 use windows::{
@@ -24,19 +27,36 @@ use windows::{
     core::w,
 };
 
-struct Okno(HWND);
+struct Okno {
+    okno: HWND,
+    /// Numer wiadomości trybu cichego.
+    cicho: Option<u32>,
+}
 
 impl Okno {
     fn dotyk(&self, palce: &[(u32, f32, f32)], flagi: POINTER_FLAGS) {
+        if let Some(wiadomosc) = self.cicho {
+            let faza = match () {
+                _ if flagi.contains(POINTER_FLAG_DOWN) => 0,
+                _ if flagi.contains(POINTER_FLAG_UP) => 2,
+                _ => 1,
+            };
+            for &(id, x, y) in palce {
+                let polozenie = LPARAM(((y.max(0.0) as isize) << 16) | (x.max(0.0) as isize & 0xFFFF));
+                let palec = WPARAM(faza | (id as usize) << 8);
+                unsafe { PostMessageW(Some(self.okno), wiadomosc, palec, polozenie) }.unwrap();
+            }
+            return;
+        }
         let kontakty: Vec<_> = palce
             .iter()
             .map(|&(id, x, y)| {
                 let mut p = POINT { x: x as i32, y: y as i32 };
                 unsafe {
-                    _ = ClientToScreen(self.0, &mut p);
+                    _ = ClientToScreen(self.okno, &mut p);
                     if flagi.contains(POINTER_FLAG_DOWN) {
                         let pod_palcem = GetAncestor(WindowFromPoint(p), GA_ROOT);
-                        assert_eq!(pod_palcem, self.0, "pod palcem jest inne okno, przerywam");
+                        assert_eq!(pod_palcem, self.okno, "pod palcem jest inne okno, przerywam");
                     }
                 }
                 POINTER_TOUCH_INFO {
@@ -91,7 +111,7 @@ impl Okno {
     fn mysz(&self, [x0, y0, x1, y1]: [f32; 4]) {
         let wyslij = |rodzaj, klawisze, x: f32, y: f32| unsafe {
             let polozenie = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
-            PostMessageW(Some(self.0), rodzaj, WPARAM(klawisze), polozenie).unwrap();
+            PostMessageW(Some(self.okno), rodzaj, WPARAM(klawisze), polozenie).unwrap();
             sleep(Duration::from_millis(12));
         };
         const LEWY: usize = 1;
@@ -109,13 +129,13 @@ impl Okno {
     fn zrzut(&self) -> image::RgbaImage {
         unsafe {
             let mut r = RECT::default();
-            GetClientRect(self.0, &mut r).unwrap();
+            GetClientRect(self.okno, &mut r).unwrap();
             let ekran = GetDC(None);
             let dc = CreateCompatibleDC(Some(ekran));
             let bitmapa = CreateCompatibleBitmap(ekran, r.right, r.bottom);
             let stara = SelectObject(dc, bitmapa.into());
             // PW_CLIENTONLY | PW_RENDERFULLCONTENT: samo wnętrze okna, także rysowane przez kartę.
-            assert!(PrintWindow(self.0, dc, PRINT_WINDOW_FLAGS(3)).as_bool());
+            assert!(PrintWindow(self.okno, dc, PRINT_WINDOW_FLAGS(3)).as_bool());
             SelectObject(dc, stara);
             let mut opis = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -147,11 +167,17 @@ impl Okno {
 fn main() {
     unsafe {
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let okno = FindWindowExW(None, None, None, w!("Fotokiosk")).expect("Fotokiosk nie jest uruchomiony");
+        // Próba w trybie cichym ma inny tytuł, więc nie pomyli się z kioskiem, którego ktoś używa.
+        let cicho = std::env::var_os("FOTOKIOSK_CICHO").is_some();
+        let tytul = if cicho { w!("Fotokiosk próba") } else { w!("Fotokiosk") };
+        let okno = FindWindowExW(None, None, None, tytul).expect("Fotokiosk nie jest uruchomiony");
         // Drugie okno może należeć do kogoś, kto właśnie używa programu.
-        assert!(FindWindowExW(None, Some(okno), None, w!("Fotokiosk")).is_err(), "są dwa okna Fotokiosku");
-        let okno = Okno(okno);
-        InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE).unwrap();
+        assert!(FindWindowExW(None, Some(okno), None, tytul).is_err(), "są dwa okna Fotokiosku");
+        let cicho = cicho.then(|| RegisterWindowMessageW(w!("Fotokiosk.ProbnyPalec")));
+        let okno = Okno { okno, cicho };
+        if cicho.is_none() {
+            InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE).unwrap();
+        }
         for polecenie in std::env::args().skip(1) {
             let czesci: Vec<_> = polecenie.split_whitespace().collect();
             let n: Vec<f32> = czesci[1..].iter().filter_map(|c| c.parse().ok()).collect();

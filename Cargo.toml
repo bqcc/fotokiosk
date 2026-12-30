@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/rdzen", "crates/obraz", "crates/nosniki", "crates/kiosk"]
+members = [
+    "crates/rdzen",
+    "crates/obraz",
+    "crates/nosniki",
+    "crates/zlecenia",
+    "crates/maszyna",
+    "crates/kiosk",
+    "crates/kiosk-serwer",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +19,8 @@ publish = false
 rdzen = { path = "crates/rdzen" }
 obraz = { path = "crates/obraz" }
 nosniki = { path = "crates/nosniki" }
+zlecenia = { path = "crates/zlecenia" }
+maszyna = { path = "crates/maszyna" }
 # GPUI jest przed wersja 1.0: wersja zablokowana, zmiana tylko swiadomie.
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
@@ -18,6 +28,9 @@ turbojpeg = "1.6"
 fast_image_resize = "6.2"
 kamadak-exif = "0.6"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff", "gif", "webp"] }
+jiff = "0.2"
+moxcms = "0.8"
+getrandom = "0.4"
 raw-window-handle = "0.6"
 async-channel = "2"
 
@@ -26,6 +39,7 @@ version = "0.62"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Diagnostics_Debug",

@@ -1,0 +1,9 @@
+[package]
+name = "maszyna"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+zlecenia.workspace = true
+jiff.workspace = true

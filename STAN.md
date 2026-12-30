@@ -1,6 +1,6 @@
 # Stan prac na 30.12.2026
 
-Jesteśmy w **etapie 2** z [PLAN.md](PLAN.md) (część 11). Podstawowa aplikacja działa i przeszła próbę na kiosku, a uwagi właściciela po tej próbie są wprowadzone. Istniejące ekrany mają nowy wygląd, który trzeba jeszcze obejrzeć na kiosku. Potem etap 3, wysyłanie zleceń.
+**Etap 3** z [PLAN.md](PLAN.md) (część 11), wysyłanie zleceń, jest napisany i przeszedł próby z udawaną maszyną. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Dalej etap 4, przegląd wybranych zdjęć.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -12,12 +12,42 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - Lista zdjęć przewijana palcem, 7 wielkości, szczypanie, kolejność od najnowszych.
 - Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami, ścieżka u góry i „Folder wyżej”. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
 - Zaznaczanie, liczba sztuk, ramka kadru przesuwana palcem i zmieniana za rogi, cena na bieżąco.
-- Pytanie o nowe zlecenie po włożeniu innego nośnika. Stare czeka 24 godziny.
+- Pytanie o nowe zlecenie po włożeniu innego nośnika. Stare czeka 24 godziny. Nośnik włożony w trakcie wysyłania czeka, aż klient naciśnie „Zakończ”.
+- Wysyłanie: podsumowanie, pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
+- `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** wysyłania do maszyny (przycisk „Dalej” kończy się podsumowaniem próbnym), ekranu szczegółów, przeglądu wybranych, HEIC, telefonów, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** ekranu szczegółów, obrotu przez klienta, przeglądu wybranych, ostrzeżenia o małej rozdzielczości, HEIC, telefonów, Trybu Łatwego i panelu obsługi.
+
+## Wysyłanie zleceń
+
+Polecenia i próba z udawaną maszyną są w [README.md](README.md).
+
+### Co sprawdzono 30.12.2026
+
+- `order.xml` wychodzi identyczny ze zleceniami 653 i 654, a odpowiedzi na porcie zgadzają się bajt w bajt ze wszystkimi nagraniami z paczki.
+- Udawana maszyna odebrała bez uwag zlecenie z 2005 zdjęciami i zlecenie ze wszystkimi 21 kanałami. Przygotowanie 2005 zdjęć trwało 35 s na komputerze programisty.
+- Pliki do druku mają te same wymiary co z modułu C#, a kolory różnią się średnio o 1 na 255. Kompresja JPG jest taka jak w plikach SPC.
+- W oknie programu: wysłanie, przerwanie, uszkodzone zdjęcie i wersja próbna bez konta.
+
+### Jak to działa
+
+- **Wersja próbna** jest wtedy, gdy w folderze danych nie ma ani `konto.dat`, ani `licznik.txt`. Gdy jest tylko jeden z nich, program zgłasza błąd przy starcie.
+- Zlecenie powstaje w `Robocze`, a po przeniesieniu do `Gotowe` jako ostatni dostaje nazwę `order.xml`. Zlecenie bez tego pliku jest niedokończone: serwer go nie wydaje, a kiosk usuwa je przy starcie.
+- W polu nazwiska program wpisuje „Kiosk” i numer zlecenia. Czy laborant widzi je na liście, trzeba sprawdzić.
+- Serwer odpowiada tylko adresowi maszyny. Po dwóch minutach bez pytań zapisuje ostrzeżenie w folderze `Dziennik`.
+- Pliki w `crates/*/testy` to wzorce co do bajtu. `.gitattributes` pilnuje, żeby Git nie zmieniał w nich końców linii.
+
+### Zostało do wdrożenia
+
+- Uruchamianie serwera razem z Windows i ponowne po awarii. Na razie nikt go nie pilnuje.
+- Dostęp do `C:\ProgramData\Fotokiosk` tylko dla konta kiosku i administratorów. Program sam tego nie ustawia, a `konto.dat` może odszyfrować każde konto na tym samym komputerze.
+- Prawdziwe konto i ostatni numer z SPC. SPC i `kiosk-serwer` nie mogą działać naraz, bo oba używają portu 1069.
 
 ## Czego nie sprawdzono
 
+- **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
+- Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
+- Wyjęcia prawdziwego nośnika w trakcie wysyłania.
 - **Wielkości 1:1 z linijką na kiosku.** Skala jest wyliczona z wymiarów ekranu podanych przez właściciela (52,5 x 29,6 cm, czyli panel 23,8 cala). Odbitka 10x15 na ekranie ma mieć 10,0 x 15,2 cm. Ekran w Windows musi mieć 1920x1080, bez rozciągania obrazu.
 - Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi.
@@ -26,18 +56,19 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 
 ## Wygląd
 
-Wszystkie istniejące ekrany mają nowy wygląd. Następne budować z tych samych części, żeby wyglądały jak jeden program.
+Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właściciela 30.12.2026 z trzech propozycji: po lewej praca, po prawej kolumna z zamówieniem i ceną. Następne budować z tych samych części, żeby wyglądały jak jeden program.
 
 ### Gdzie co jest
 
 | Miejsce | Zawartość |
 |---|---|
-| `crates/kiosk/src/motyw.rs` | kolory, wielkości napisów i odstępy. Test pilnuje kontrastu napisów |
+| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu` i `lista_zdjec` |
+| `crates/kiosk/src/motyw.rs` | wielkości napisów i wymiary. Test pilnuje kontrastu napisów |
 | `crates/kiosk/src/czesci.rs` | wspólne części: `Przycisk`, zakładki, belki, podpowiedź, ostrzeżenie. Tu też naciśnięcia palcem |
-| `crates/kiosk/src/ekrany.rs` | ekrany `start` i `lista_zdjec`, ścieżka folderów (`sciezka`), suwak i pytania (`okno_pytania`) |
+| `crates/kiosk/src/ekrany.rs` | przyciski z działaniem i podpowiedzi, z których składają się ekrany, ścieżka folderów (`sciezka`), suwak, pytania i okna wysyłania (`okno_pytania`) |
 | `crates/kiosk/src/formaty.rs` | wybór formatu: lista, podgląd rzeczywisty i przycisk papieru |
 | `crates/kiosk/src/kafelki.rs` | zdjęcia na liście (ramka kadru, kapsuła − i +, podpis) i kafelki folderów (`Teczka`) |
-| `crates/kiosk/src/ikony.rs`, `ikony/`, `obrazy/` | ikony i ilustracja startowa, rysunki SVG wbudowane w program |
+| `crates/kiosk/src/ikony.rs`, `ikony/`, `obrazy/`, `czcionki/` | ikony, krajobraz startowy i czcionka Inter, wbudowane w program |
 | `crates/kiosk/src/aplikacja.rs` | stan i decyzje. Przy zmianie wyglądu zwykle nie trzeba go ruszać |
 | `crates/rdzen/src/siatka.rs` | położenie zdjęć, przycisków i rogów. Z tych samych liczb korzysta dotyk |
 | `crates/rdzen/src/foldery.rs` | co jest w otwartym folderze, ścieżka i położenie kafelków folderów |
@@ -46,7 +77,8 @@ Wszystkie istniejące ekrany mają nowy wygląd. Następne budować z tych samyc
 
 ### Zasady
 
-- **Jeden zielony przycisk na ekranie**, zawsze w prawym dolnym rogu: następny krok. Powrót jest w lewym dolnym. Czerwony tylko przy kasowaniu.
+- **Jeden przycisk „Dalej” na ekranie**, zawsze w prawym dolnym rogu. Powrót jest w lewym dolnym. Niebieskie przejście mają tylko „Dalej”, główny przycisk pytania i to, co wybrane. Czerwony tylko przy kasowaniu.
+- **Kolumnę z zamówieniem klient może schować** („Ukryj”) i przywrócić („Zamówienie”). Bez niej cena jest obok „Dalej”, a wybór papieru nad zdjęciami. „Dalej” nie zmienia miejsca. Następny klient znowu zaczyna z kolumną.
 - **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
 - **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok.
 - **Zaznaczone zdjęcie leży z przyciskami na jasnoniebieskiej karcie** i ma ptaszek. To, które klient obrabia, leży na pełnej niebieskiej i ma uchwyty ramki.
@@ -56,9 +88,9 @@ Wszystkie istniejące ekrany mają nowy wygląd. Następne budować z tych samyc
 - **Zdjęcia podobnej wielkości**, bez kwadratowego tła, pionowe wyższe od poziomych. Między nimi 28 pikseli (8 mm), żeby drżąca ręka trafiła w jedno.
 - **Ramka:** przerywana to propozycja (wysyłamy całe zdjęcie), ciągła to kadr klienta. Musi być widoczna na każdym zdjęciu.
 - **Bez kończenia zlecenia po czasie bez dotyku.**
-- **Środek górnej belki jest wolny** (`MIEJSCE_TRYBU_LATWEGO`). Czeka na przełącznik Trybu Łatwego, zawsze w tym samym punkcie. Tryb powstanie w etapie 8.
+- **W dolnym pasku, obok kolumny z zamówieniem, jest wolne miejsce** (`MIEJSCE_TRYBU_LATWEGO`). Czeka na przełącznik Trybu Łatwego, zawsze w tym samym punkcie. Tryb powstanie w etapie 8.
 
-Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu, w `motyw.rs`.
+Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu, w `styl/panel.rs`.
 
 ### Pułapki
 
@@ -92,7 +124,7 @@ Pierwsze polecenie dotyka okna i robi zrzut (pozostałe gesty są w `palec.rs`),
 
 ## Zasady bezpieczeństwa
 
-- Program nie wysyła zleceń i nie otwiera portu 1069, dopóki właściciel nie zacznie etapu 3.
+- Etap 3 właściciel zaczął 30.12.2026 **bez prawdziwej maszyny i wydruków**. Próby tylko z udawaną maszyną, na porcie innym niż 1069. Uruchomienie serwera na kiosku wymaga osobnej zgody.
 - Na nośniku klienta nic nie zapisujemy.
 - Komputera `MASZYNA` nie ruszamy, a kiosku nie zmieniamy bez zgody właściciela. Każdy próbny wydruk wymaga osobnej zgody. Pełne zasady są w `kiosk-pakiet.zip`, w pliku `CLAUDE.md`.
 - Haseł, danych klientów i zdjęć klientów nie zapisujemy w repozytorium.

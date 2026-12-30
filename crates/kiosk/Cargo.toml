@@ -8,9 +8,14 @@ publish.workspace = true
 rdzen.workspace = true
 obraz.workspace = true
 nosniki.workspace = true
+zlecenia.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 raw-window-handle.workspace = true
 windows.workspace = true
 async-channel.workspace = true
 image.workspace = true
+
+[features]
+# Tylko do prób: okno otwiera się pod innymi i przyjmuje palce od `palec` w trybie cichym.
+proby = []
