@@ -12,26 +12,59 @@ use windows::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-const PREDKOSC: f32 = 2000.0;
-const PRZEWIJANIE: f64 = 12.0;
+/// Przejazdy: wielkość zdjęć i prędkość w pikselach na sekundę. Pierwszy to zwykłe oglądanie,
+/// drugi rysuje najwięcej zdjęć naraz, trzeci to mocne machnięcie palcem.
+const PRZEJAZDY: [(usize, f32); 3] = [(3, 2000.0), (7, 2000.0), (7, 8000.0)];
+const PRZEWIJANIE: f64 = 8.0;
 
 enum Krok {
     Lista,
     PierwszyEkran { od: f64, miniatury: Option<f64> },
-    Przewijanie { od: f64, poprzednia: f64, klatki: Vec<f64>, puste: usize, kafelki: usize },
+    Przewijanie(Przejazd),
     Koniec,
+}
+
+struct Przejazd {
+    nr: usize,
+    od: f64,
+    poprzednia: f64,
+    /// Odstępy między klatkami w milisekundach.
+    klatki: Vec<f64>,
+    /// Ile z każdej klatki zajęło jej przygotowanie w wątku ekranu.
+    praca: Vec<f64>,
+    puste: usize,
+    kafelki: usize,
+}
+
+impl Przejazd {
+    fn nowy(nr: usize, czas: f64) -> Self {
+        Self { nr, od: czas, poprzednia: czas, klatki: Vec::new(), praca: Vec::new(), puste: 0, kafelki: 0 }
+    }
 }
 
 pub struct Pomiar {
     plik: PathBuf,
     start: f64,
+    poczatek_klatki: f64,
     krok: Krok,
     raport: String,
 }
 
+fn rozklad(ms: &mut [f64]) -> String {
+    ms.sort_by(f64::total_cmp);
+    let procent = |p: usize| ms.get(ms.len().saturating_sub(1) * p / 100).copied().unwrap_or(0.0);
+    format!(
+        "połowa do {:.1} ms, 95% do {:.1} ms, 99% do {:.1} ms, najdłuższa {:.1} ms",
+        procent(50),
+        procent(95),
+        procent(99),
+        procent(100),
+    )
+}
+
 impl Pomiar {
     pub fn nowy(plik: PathBuf) -> Self {
-        Self { plik, start: 0.0, krok: Krok::Lista, raport: String::new() }
+        Self { plik, start: 0.0, poczatek_klatki: 0.0, krok: Krok::Lista, raport: String::new() }
     }
 
     pub fn zacznij(&mut self) {
@@ -47,6 +80,17 @@ impl Pomiar {
         self.zapisz("zdjęcia na liście", zdjec);
         self.zapisz("cała lista [ms]", format!("{ms:.0}"));
         self.krok = Krok::PierwszyEkran { od: teraz(), miniatury: None };
+    }
+
+    pub fn poczatek_rysowania(&mut self) {
+        self.poczatek_klatki = teraz();
+    }
+
+    /// Wszystko już narysowane, zostało tylko oddanie klatki karcie graficznej.
+    pub fn koniec_rysowania(&mut self) {
+        if let Krok::Przewijanie(p) = &mut self.krok {
+            p.praca.push((teraz() - self.poczatek_klatki) * 1000.0);
+        }
     }
 
     pub fn klatka(&mut self, k: &mut Kiosk, czas: f64, cx: &mut Context<Kiosk>) {
@@ -79,45 +123,42 @@ impl Pomiar {
                     for &id in k.kolejnosc.iter().step_by(3) {
                         k.wybor.zmien_sztuki(id, k.formaty[0], 1);
                     }
-                    self.krok = Krok::Przewijanie {
-                        od: czas,
-                        poprzednia: czas,
-                        klatki: Vec::new(),
-                        puste: 0,
-                        kafelki: 0,
-                    };
+                    self.krok = Krok::Przewijanie(Przejazd::nowy(0, czas));
                 }
             }
-            Krok::Przewijanie { od, poprzednia, klatki, puste, kafelki } => {
-                let dt = czas - *poprzednia;
-                *poprzednia = czas;
-                klatki.push(dt * 1000.0);
-                *kafelki += na_ekranie.len();
-                *puste += na_ekranie
+            Krok::Przewijanie(p) => {
+                let dt = czas - p.poprzednia;
+                p.poprzednia = czas;
+                p.klatki.push(dt * 1000.0);
+                p.kafelki += na_ekranie.len();
+                p.puste += na_ekranie
                     .iter()
                     .filter(|&&id| k.podglady.daj(id).is_none() && !k.podglady.uszkodzone(id))
                     .count();
-                let koniec = czas - *od > PRZEWIJANIE;
-                k.przewiniecie += PREDKOSC * dt as f32;
-                if !koniec {
+                let (wielkosc, predkosc) = PRZEJAZDY[p.nr];
+                k.przewiniecie += predkosc * dt as f32;
+                if czas - p.od <= PRZEWIJANIE {
                     return;
                 }
-                klatki.sort_by(f64::total_cmp);
-                let procent = |p: usize| klatki[(klatki.len() - 1) * p / 100];
-                let klatki_txt = format!(
-                    "{} klatek, połowa do {:.1} ms, 95% do {:.1} ms, 99% do {:.1} ms, najdłuższa {:.1} ms",
-                    klatki.len(),
-                    procent(50),
-                    procent(95),
-                    procent(99),
-                    procent(100),
-                );
+                let nastepny = p.nr + 1;
+                let ile = p.klatki.len();
                 // Przy 60 Hz klatka trwa 16,7 ms, więc powyżej 25 ms ekran pokazał ją dwa razy.
-                let zgubione = klatki.iter().filter(|&&ms| ms > 25.0).count();
-                let puste = format!("{:.2}%", *puste as f64 / *kafelki as f64 * 100.0);
-                self.zapisz(&format!("przewijanie {PREDKOSC} px/s przez {PRZEWIJANIE} s"), klatki_txt);
-                self.zapisz("klatki dłuższe niż 25 ms", zgubione);
-                self.zapisz("kafelki bez żadnego podglądu", puste);
+                let zgubione = p.klatki.iter().filter(|&&ms| ms > 25.0).count();
+                let naraz = p.kafelki / ile;
+                let puste = p.puste as f64 / p.kafelki as f64 * 100.0;
+                let (klatki, praca) = (rozklad(&mut p.klatki), rozklad(&mut p.praca));
+                self.raport += &format!("\nwielkość {wielkosc}, {predkosc} px/s przez {PRZEWIJANIE} s\n");
+                self.zapisz("  zdjęcia naraz na ekranie, średnio", naraz);
+                self.zapisz("  odstępy klatek", format!("{ile} klatek, {klatki}"));
+                self.zapisz("  klatki dłuższe niż 25 ms", zgubione);
+                self.zapisz("  praca wątku ekranu na klatkę", praca);
+                self.zapisz("  kafelki bez żadnego podglądu", format!("{puste:.2}%"));
+                if let Some(&(wielkosc, _)) = PRZEJAZDY.get(nastepny) {
+                    k.ustaw_wielkosc(wielkosc, None);
+                    self.krok = Krok::Przewijanie(Przejazd::nowy(nastepny, teraz()));
+                    return;
+                }
+                self.raport += "\n";
                 self.zapisz("podglądy w pamięci [MB]", k.podglady.bajty() >> 20);
                 self.zapisz("pamięć programu, najwięcej [MB]", pamiec() >> 20);
                 if let Err(e) = std::fs::write(&self.plik, &self.raport) {

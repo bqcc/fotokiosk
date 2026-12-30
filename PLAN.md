@@ -159,7 +159,7 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 
 Aktywne jest zawsze **jedno** zdjęcie, wyraźnie oznaczone. Dzięki temu przy setkach zaznaczonych zdjęć nadal można przewijać palcem z każdego miejsca.
 
-**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Rogi mają 44 piksele i są lekko przezroczyste, a w małych ramkach maleją, żeby zostało miejsce na przesuwanie.
+**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Aktywne zdjęcie ma białe narożniki, za które zmienia się wielkość ramki. Palec łapie je w polu 44 pikseli, a w małych ramkach pole maleje, żeby zostało miejsce na przesuwanie.
 
 **Układ zdjęć:** bez kwadratowego tła, każde zdjęcie w swoich proporcjach. Poziome i pionowe mają podobną powierzchnię, więc pionowe jest naprawdę wyższe: przy starcie poziome 4:3 ma ok. 600x450 pikseli, a pionowe ok. 450x600. Równych rzędów nie ma. Następne zdjęcie trafia w najwyższe wolne miejsce, także pod niższe zdjęcie stojące obok wyższego, a bok może się zmienić o −8% do +18%, żeby wypełnić szerokość. Zdjęcia zajmują tak 83–92% ekranu; w zwykłych rzędach z wyższymi pionowymi było to 66–84%.
 
@@ -288,7 +288,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Etap | Zakres | Gotowe, gdy |
 |---|---|---|
 | **1. Podstawowa aplikacja** (zrobione 30.12.2026) | Nośniki, lista i podglądy zdjęć, formaty i ceny z CSV, siatka z dotykiem, zaznaczanie, sztuki, ramka kadru. **Bez portu 1069 i bez zleceń** | Przewijanie 5000 zdjęć jest płynne, ramka zachowuje się jak w części 6 |
-| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie. Zostało: nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (przejmuje go inny agent, wskazówki w [STAN.md](STAN.md)), szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
+| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)). Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** | Przegląd wybranych, podsumowanie, wysłanie | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** | Cały ekran, obrót, powiększenie, pełny kadr z białymi paskami | Kilka osób spoza zakładu kadruje bez pomocy |
@@ -329,7 +329,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Wielkość podglądów na starcie | 3 poziome w rzędzie, klient może zmienić (od 1 do 7) |
 | Układ zdjęć | Bez kwadratowego tła. Wszystkie zdjęcia podobnej wielkości, pionowe naprawdę wyższe od poziomych, nawet kosztem równych rzędów |
 | Inny nośnik w trakcie zlecenia | Pytanie „Zacząć nowe zlecenie?”, a stare czeka 24 godziny |
-| Wygląd | Ma być nowoczesny. Projekt przejmuje inny agent, przed budową kolejnych ekranów |
+| Wygląd | Nowoczesny, prosty i czytelny dla osób starszych. Kolejne ekrany budujemy z tych samych części |
 
 ## 14. Źródła
 

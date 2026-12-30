@@ -7,15 +7,22 @@
 //! zdjęcia zmienia tylko jego okolicę, a nie wszystko do końca listy.
 
 use crate::{Prostokat, kadr::{Kadr, Uchwyt}};
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::{Range, RangeInclusive},
+    thread,
+};
 
-const ODSTEP: f32 = 14.0;
-/// Pasek z przyciskami − i +. Na kiosku 60 pikseli to 1,6 cm.
-const PASEK: f32 = 60.0;
+const ODSTEP: f32 = 16.0;
+/// Pasek pod zdjęciem. Cała jego wysokość reaguje na palec: na kiosku 68 pikseli to 1,8 cm.
+const PASEK: f32 = 68.0;
+/// Średnica narysowanych przycisków − i +.
+pub const PRZYCISK: f32 = 56.0;
+/// Od zdjęcia do przycisków. Mieści się tu obwódka zaznaczonego zdjęcia.
+const NAD_PRZYCISKIEM: f32 = 10.0;
 /// Na szerokim zdjęciu przyciski zostają blisko siebie, pośrodku.
-const NAJSZERSZY_PASEK: f32 = 340.0;
+const NAJSZERSZY_PASEK: f32 = 300.0;
 /// Tyle miejsca zajmują oba przyciski i liczba między nimi.
-const NAJWEZSZE_POLE: f32 = 150.0;
+const NAJWEZSZE_POLE: f32 = 168.0;
 /// O tyle bok zdjęcia może odbiegać od zamierzonego, żeby wypełnić szerokość ekranu.
 const TOLERANCJA: RangeInclusive<f32> = 0.92..=1.18;
 /// Ile kosztuje zmiana wielkości zdjęcia w porównaniu z pustym miejscem.
@@ -30,6 +37,8 @@ const ZAPAS_ROGU: f32 = 6.0;
 
 /// Tyle zdjęć na każdy stopień wielkości ma odcinek układany osobno.
 const ODCINEK: usize = 20;
+/// Od tylu zmienionych odcinków opłaca się układać je w kilku wątkach.
+const DUZO_ODCINKOW: usize = 4;
 
 /// Zanim poznamy wymiary zdjęcia, zakładamy najczęstsze.
 pub const NIEZNANA_PROPORCJA: f32 = 4.0 / 3.0;
@@ -95,20 +104,29 @@ impl Siatka {
             }
             return s;
         }
-        for odcinek in proporcje.chunks(ODCINEK * wielkosc) {
-            let (gora, od) = (s.wysokosc, s.pola.len());
-            let zakres = od..od + odcinek.len();
-            let ostatni = zakres.end == ile;
-            let bez_zmian = self.dla == s.dla
-                && self.proporcje.get(zakres.clone()) == Some(odcinek)
-                && ostatni == (zakres.end == self.ile());
-            if bez_zmian {
+        let dlugosc = ODCINEK * wielkosc;
+        let mut odcinki: Vec<_> = proporcje
+            .chunks(dlugosc)
+            .enumerate()
+            .map(|(nr, odcinek)| {
+                let zakres = nr * dlugosc..nr * dlugosc + odcinek.len();
+                let ostatni = zakres.end == ile;
+                let bez_zmian = self.dla == s.dla
+                    && self.proporcje.get(zakres.clone()) == Some(odcinek)
+                    && ostatni == (zakres.end == self.ile());
+                Odcinek { proporcje: odcinek, zakres, ostatni, bez_zmian, nowe: Vec::new() }
+            })
+            .collect();
+        policz_zmienione(&mut odcinki, &w);
+        for odcinek in odcinki {
+            let gora = s.wysokosc;
+            if odcinek.bez_zmian {
                 // Pierwsze zdjęcie odcinka zawsze leży na jego górnej krawędzi.
-                let stara_gora = self.pola[od].y;
-                self.pola[zakres].iter().for_each(|p| s.dodaj(Prostokat { y: p.y - stara_gora + gora, ..*p }));
+                let stara_gora = self.pola[odcinek.zakres.start].y;
+                let stare = &self.pola[odcinek.zakres];
+                stare.iter().for_each(|p| s.dodaj(Prostokat { y: p.y - stara_gora + gora, ..*p }));
             } else {
-                let pola = uloz(odcinek, &w, ostatni);
-                pola.iter().for_each(|p| s.dodaj(Prostokat { x: p.x + ODSTEP, y: p.y + gora, ..*p }));
+                odcinek.nowe.iter().for_each(|p| s.dodaj(Prostokat { x: p.x + ODSTEP, y: p.y + gora, ..*p }));
             }
         }
         s
@@ -161,6 +179,12 @@ impl Siatka {
         let szer = pole.szer.min(NAJSZERSZY_PASEK);
         let x = pole.x + ((pole.szer - szer) / 2.0).round();
         Prostokat { x, y: pole.y + pole.wys, szer, wys: PASEK }
+    }
+
+    /// Miejsce na przyciski i liczbę sztuk, narysowane na pasku. − i + to jego końce.
+    pub fn przyciski(&self, i: usize) -> Prostokat {
+        let pasek = self.pasek(i);
+        Prostokat { y: pasek.y + NAD_PRZYCISKIEM, wys: PRZYCISK, ..pasek }
     }
 
     pub fn traf(&self, x: f32, y: f32) -> Option<(usize, Czesc)> {
@@ -255,6 +279,34 @@ struct Zamierzone {
 
 fn proporcja_pola(proporcja: f32) -> f32 {
     proporcja.clamp(0.05, 8.0)
+}
+
+/// Część listy układana niezależnie od reszty.
+struct Odcinek<'a> {
+    proporcje: &'a [f32],
+    zakres: Range<usize>,
+    ostatni: bool,
+    /// Wystarczy przepisać go z poprzedniego układu.
+    bez_zmian: bool,
+    nowe: Vec<Prostokat>,
+}
+
+/// Zmiana wielkości zdjęć układa całą listę. Przy 5000 zdjęć w jednym wątku gubiłoby to
+/// kilka klatek, a odcinki od siebie nie zależą, więc dzielą się nimi wszystkie rdzenie.
+fn policz_zmienione(odcinki: &mut [Odcinek], w: &Wymiary) {
+    let policz = |o: &mut Odcinek| o.nowe = uloz(o.proporcje, w, o.ostatni);
+    let mut zmienione: Vec<_> = odcinki.iter_mut().filter(|o| !o.bez_zmian).collect();
+    if zmienione.len() < DUZO_ODCINKOW {
+        zmienione.into_iter().for_each(policz);
+        return;
+    }
+    let watki = thread::available_parallelism().map_or(4, |n| n.get());
+    let na_watek = zmienione.len().div_ceil(watki);
+    thread::scope(|s| {
+        for grupa in zmienione.chunks_mut(na_watek) {
+            s.spawn(move || grupa.iter_mut().for_each(|o| policz(o)));
+        }
+    });
 }
 
 /// Odcinek dolnej krawędzi ułożonych już zdjęć: od `x` na szerokość `szer` wolne jest
@@ -487,6 +539,23 @@ mod testy {
         }
     }
 
+    #[test]
+    fn caly_narysowany_przycisk_reaguje_na_palec() {
+        let s = Siatka::nowa(&mieszanka(300), SZER, WYS, 7);
+        for i in 0..s.ile() {
+            let (r, pasek) = (s.przyciski(i), s.pasek(i));
+            assert!(r.y >= pasek.y && r.y + r.wys <= pasek.y + pasek.wys);
+            // Między przyciskami zostaje miejsce na liczbę sztuk.
+            assert!(r.szer >= 2.0 * PRZYCISK + 40.0, "{r:?}");
+            for y in [r.y, r.y + PRZYCISK - 1.0] {
+                for dx in [0.0, PRZYCISK - 1.0] {
+                    assert_eq!(s.traf(r.x + dx, y), Some((i, Czesc::Minus)));
+                    assert_eq!(s.traf(r.x + r.szer - 1.0 - dx, y), Some((i, Czesc::Plus)));
+                }
+            }
+        }
+    }
+
     /// Pionowe zdjęcie jest obróconym poziomym, a nie poziomym zmniejszonym do jego wysokości.
     #[test]
     fn pionowe_i_poziome_maja_te_sama_wielkosc() {
@@ -549,9 +618,11 @@ mod testy {
                 assert!(w == 6 || wys(w) > wys(w + 2), "{proporcja} {w}");
             }
         }
-        assert_eq!(Siatka::nowa(&[0.75; 9], SZER, WYS, 1).pole(4).wys, 800.0);
+        // Jedno zdjęcie na ekran zajmuje całą wysokość oprócz paska i odstępów.
+        assert_eq!(Siatka::nowa(&[0.75; 9], SZER, WYS, 1).pole(4).wys, WYS - PASEK - 2.0 * ODSTEP);
         // Dwa zdjęcia na całym nośniku nie rozciągają się na szerokość ekranu.
-        assert_eq!(Siatka::nowa(&[4.0 / 3.0; 2], SZER, WYS, 3).pole(1).szer, 600.0);
+        let trzecia_czesc = ((SZER - 4.0 * ODSTEP) / 3.0).round();
+        assert_eq!(Siatka::nowa(&[4.0 / 3.0; 2], SZER, WYS, 3).pole(1).szer, trzecia_czesc);
     }
 
     #[test]

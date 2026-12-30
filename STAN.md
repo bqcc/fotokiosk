@@ -1,6 +1,6 @@
 # Stan prac na 30.12.2026
 
-Jesteśmy w **etapie 2** z [PLAN.md](PLAN.md) (część 11). Podstawowa aplikacja działa i przeszła próbę na kiosku, a uwagi właściciela po tej próbie są wprowadzone. Teraz kolej na wygląd, który przejmuje inny agent. Potem etap 3, wysyłanie zleceń.
+Jesteśmy w **etapie 2** z [PLAN.md](PLAN.md) (część 11). Podstawowa aplikacja działa i przeszła próbę na kiosku, a uwagi właściciela po tej próbie są wprowadzone. Istniejące ekrany mają nowy wygląd, który trzeba jeszcze obejrzeć na kiosku. Potem etap 3, wysyłanie zleceń.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -16,39 +16,50 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 
 ## Czego nie sprawdzono
 
-- Układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty przewijanie 5000 zdjęć trzyma 60 klatek na sekundę, 95% klatek do 17,3 ms, bez klatek dłuższych niż 25 ms.
+- Nowego wyglądu i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms.
+- Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych.
 - Wolnych nośników i prawdziwych telefonów.
 
-## Dla agenta od wyglądu
+## Wygląd
+
+Wszystkie istniejące ekrany mają nowy wygląd. Następne budować z tych samych części, żeby wyglądały jak jeden program.
 
 ### Gdzie co jest
 
 | Miejsce | Zawartość |
 |---|---|
-| `crates/kiosk/src/ekrany.rs` | całe rysowanie. Kolory to stałe na górze pliku, wspólne przyciski zaraz pod nimi |
-| `start`, `wybor_formatu`, `lista_zdjec` | trzy ekrany |
-| `kafelek`, `rysuj_ramke`, `znak` | zdjęcie z paskiem − i +, ramka kadru |
-| `okno_pytania` | wszystkie pytania i podsumowanie |
+| `crates/kiosk/src/motyw.rs` | kolory, wielkości napisów i odstępy. Test pilnuje kontrastu napisów |
+| `crates/kiosk/src/czesci.rs` | wspólne części: `Przycisk`, zakładki, belki, podpowiedź, ostrzeżenie. Tu też naciśnięcia palcem |
+| `crates/kiosk/src/ekrany.rs` | trzy ekrany (`start`, `wybor_formatu`, `lista_zdjec`), suwak i pytania (`okno_pytania`) |
+| `crates/kiosk/src/kafelki.rs` | zdjęcia na liście: ramka kadru, kapsuła − i +, podpis |
+| `crates/kiosk/src/ikony.rs`, `ikony/`, `obrazy/` | ikony i ilustracja startowa, rysunki SVG wbudowane w program |
 | `crates/kiosk/src/aplikacja.rs` | stan i decyzje. Przy zmianie wyglądu zwykle nie trzeba go ruszać |
 | `crates/rdzen/src/siatka.rs` | położenie zdjęć, przycisków i rogów. Z tych samych liczb korzysta dotyk |
+| `crates/rdzen/src/naciskanie.rs` | kiedy palec naciska przycisk, a kiedy z niego zjechał |
 
-### Co ma zostać
+### Zasady
 
-- **Ekran 1920x1080, tylko dotyk.** 37,6 piksela to ok. 1 cm. Przyciski mają 64 piksele, a − i + pod zdjęciem 52. Mniejszych nie robić, klienci to często osoby starsze.
+- **Jeden zielony przycisk na ekranie**, zawsze w prawym dolnym rogu: następny krok. Powrót jest w lewym dolnym. Czerwony tylko przy kasowaniu.
+- **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
+- **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok.
+- **Napisy od 20 pikseli**, zwykłe 24. Przyciski od 64 pikseli, − i + pod zdjęciem 56.
+- **Ekran 1920x1080, tylko dotyk.** 37,6 piksela to ok. 1 cm. Klienci to często osoby starsze.
 - **Zasady gestów** z części 6 planu. Kiedy lista się przewija, dotyk zdjęcia nie rusza ramki.
 - **Zdjęcia podobnej wielkości**, bez kwadratowego tła, pionowe wyższe od poziomych.
 - **Ramka:** przerywana to propozycja (wysyłamy całe zdjęcie), ciągła to kadr klienta. Musi być widoczna na każdym zdjęciu.
 - **Bez kończenia zlecenia po czasie bez dotyku.**
-- Miejsce na przełącznik Trybu Łatwego, zawsze w tym samym punkcie. Tryb powstanie w etapie 8.
+- **Środek górnej belki jest wolny** (`MIEJSCE_TRYBU_LATWEGO`). Czeka na przełącznik Trybu Łatwego, zawsze w tym samym punkcie. Tryb powstanie w etapie 8.
 
-Logo i kolorów zakładu jeszcze nie znamy.
+Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu, w `motyw.rs`.
 
 ### Pułapki
 
-- **Odstęp między zdjęciami, pasek pod nimi i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK` i `ROG` w `siatka.rs`, a nie w `ekrany.rs`. Inaczej dotyk rozminie się z rysunkiem. Rozmiar przycisków − i + (52 piksele w `znak`) musi się mieścić w pasku.
+- **GPUI pokazuje naciśnięcie dopiero po oderwaniu palca**, więc na ekranie dotykowym `.active()` nic nie daje. Dlatego każdy element do naciskania dodaje `.child(miejsce(id, przewijany))` i pyta o `wcisniety(&id, cx)`. `Przycisk` i `zakladka` robią to same.
+- **Okno nad ekranem** musi wywołać `zapomnij_miejsca()`, inaczej palec naciska przyciski pod spodem. Tak robi `okno_pytania`.
+- **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `PRZYCISK` i `ROG` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.
+- **Zdjęcia na liście są rysowane bezpośrednio** (`paint_quad`, `paint_image`), bez elementów GPUI. Dzięki temu klatka kosztuje mniej. Cieni na liście nie dodawać.
 - **GPUI osobno zaokrągla położenie i rozmiar.** Wszystko na zdjęciu przechodzi przez `Prostokat::zaokraglij`, inaczej wracają jednopikselowe linie przy ramce.
-- **Obraz potrzebuje podanego `aspect_ratio`** i `ObjectFit::Fill`, inaczej nie wypełnia swojego pola.
 - **Przewijanie musi zostać płynne** na Intel HD 530. Po zmianach na liście zdjęć uruchomić pomiar.
 - GPUI ma zablokowaną wersję 0.3.0. Nie aktualizować przy okazji.
 
@@ -61,7 +72,7 @@ cargo run --release -p kiosk --example palec -- "stuknij 300 400" "zrzut target/
 ```
 
 ```powershell
-cargo run --release -p kiosk -- --folder dane/zdjecia-probne --pomiar target/pomiar.txt
+cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne --pomiar target/pomiar.txt
 ```
 
 ```powershell

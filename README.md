@@ -13,12 +13,13 @@ cargo run --release -p obraz --example zdjecia_probne -- dane/zdjecia-probne 500
 Program w oknie, z folderem zamiast nośnika:
 
 ```powershell
-cargo run --release -p kiosk -- --okno --folder dane/zdjecia-probne
+cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 ```
 
 | Argument | Działanie |
 |---|---|
 | `--okno` | okno zamiast pełnego ekranu |
+| `--rozmiar <szer>x<wys>` | okno o podanym wnętrzu w pikselach. `1920x1080` to rozmiar kiosku |
 | `--folder <ścieżka>` | dodaje folder na ekranie startowym |
 | `--pomiar <plik>` | z `--folder`: sam przewija listę i zapisuje wyniki do pliku |
 

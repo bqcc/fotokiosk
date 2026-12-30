@@ -255,6 +255,14 @@ impl Gesty {
         matches!(self.stan, Stan::Nacisk { .. } | Stan::Ramka { .. })
     }
 
+    /// Na czym leży palec, który jeszcze nie przewija ani nie kadruje.
+    pub fn nacisniety(&self) -> Option<Cel> {
+        match self.stan {
+            Stan::Nacisk { cel, .. } => Some(cel),
+            _ => None,
+        }
+    }
+
     /// Numer zdjęcia, którego ramkę właśnie trzyma palec.
     pub fn kadrowane(&self) -> Option<usize> {
         match self.stan {
@@ -300,9 +308,11 @@ mod testy {
     fn stukniecie_mimo_drgniecia_palca() {
         let mut g = Gesty::default();
         g.nacisk(1, 100.0, 100.0, 0.0, NIEZAZNACZONE, true);
+        assert_eq!(g.nacisniety(), Some(NIEZAZNACZONE));
         assert!(g.ruch(1, 105.0, 94.0, 0.05).is_empty());
         assert_eq!(g.puszczenie(1, 105.0, 94.0, 0.1), [Skutek::Stukniecie(NIEZAZNACZONE)]);
         assert!(!g.trwa());
+        assert_eq!(g.nacisniety(), None);
     }
 
     #[test]

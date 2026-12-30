@@ -4,6 +4,7 @@
 
 pub mod gesty;
 pub mod kadr;
+pub mod naciskanie;
 pub mod produkty;
 pub mod siatka;
 pub mod wybor;
@@ -20,6 +21,11 @@ pub struct Prostokat {
 impl Prostokat {
     pub fn zawiera(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.szer && y >= self.y && y < self.y + self.wys
+    }
+
+    /// Większy o `o` z każdej strony.
+    pub fn powieksz(&self, o: f32) -> Prostokat {
+        Prostokat { x: self.x - o, y: self.y - o, szer: self.szer + 2.0 * o, wys: self.wys + 2.0 * o }
     }
 
     /// Największy prostokąt o podanej proporcji (szerokość / wysokość), wyśrodkowany w tym.

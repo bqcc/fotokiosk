@@ -6,7 +6,7 @@ use crate::{
     podglady::{Podglady, Widok, Wynik},
     pomiar::Pomiar,
 };
-use gpui::{App, Bounds, Context, Pixels, Window, point, px, size};
+use gpui::{App, Bounds, Context, Pixels, Window, point, px};
 use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
 use rdzen::{
     Prostokat,
@@ -31,11 +31,15 @@ use std::{
 /// Szerokość suwaka po prawej stronie listy.
 pub const SUWAK: f32 = 64.0;
 pub const UCHWYT_SUWAKA: f32 = 120.0;
+/// Odstęp suwaka od górnej i dolnej krawędzi listy.
+pub const BRZEG_SUWAKA: f32 = 8.0;
 /// Powyżej tej prędkości (piksele na sekundę) nie widać szczegółów, wystarczą miniatury.
 const SZYBKO: f32 = 2500.0;
 const MYSZ: u32 = u32::MAX;
 /// Tyle układ czeka na proporcje wszystkich zdjęć w okolicy, żeby zmienić się raz, a nie kilka razy.
 const CZEKAJ_NA_PROPORCJE: f64 = 0.4;
+/// Tak długo podpowiedź jest wyróżniona po naciśnięciu nieczynnego przycisku.
+const UWAGA: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ekran {
@@ -74,6 +78,10 @@ pub struct Kiosk {
     pub produkty: Vec<Produkt>,
     pub ekran: Ekran,
     pub okno: Option<Okno>,
+    /// Podpowiedź na dole jest wyróżniona, bo klient nacisnął przycisk, który jeszcze nie działa.
+    pub uwaga: bool,
+    /// Które to z kolei wyróżnienie. Starsze nie gasi nowszego.
+    nr_uwagi: u32,
 
     pub nosniki: Vec<Nosnik>,
     pub nosnik: Option<Nosnik>,
@@ -141,6 +149,8 @@ impl Kiosk {
             produkty,
             ekran: Ekran::Start,
             okno: None,
+            uwaga: false,
+            nr_uwagi: 0,
             nosniki: Vec::new(),
             nosnik: None,
             odlaczony: false,
@@ -329,6 +339,23 @@ impl Kiosk {
         self.wyczysc(window, cx);
         self.okno = None;
         self.ekran = Ekran::Start;
+        cx.notify();
+    }
+
+    pub fn zwroc_uwage(&mut self, cx: &mut Context<Self>) {
+        self.uwaga = true;
+        self.nr_uwagi += 1;
+        let nr = self.nr_uwagi;
+        cx.spawn(async move |kiosk, cx| {
+            cx.background_executor().timer(UWAGA).await;
+            _ = kiosk.update(cx, |k, cx| {
+                if k.nr_uwagi == nr {
+                    k.uwaga = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -662,8 +689,8 @@ impl Kiosk {
                     }
                 }
                 Skutek::Suwak(y) => {
-                    let droga = self.wysokosc_listy() - UCHWYT_SUWAKA;
-                    let czesc = ((y - UCHWYT_SUWAKA / 2.0) / droga.max(1.0)).clamp(0.0, 1.0);
+                    let droga = self.wysokosc_listy() - UCHWYT_SUWAKA - 2.0 * BRZEG_SUWAKA;
+                    let czesc = ((y - BRZEG_SUWAKA - UCHWYT_SUWAKA / 2.0) / droga.max(1.0)).clamp(0.0, 1.0);
                     self.przewiniecie = czesc * self.siatka.najdalej(self.wysokosc_listy());
                 }
                 Skutek::Skala { ile, x, y } => {
@@ -781,11 +808,7 @@ impl Kiosk {
     /// Położenie uchwytu suwaka od góry listy. `None`, gdy wszystko mieści się na ekranie.
     pub fn uchwyt_suwaka(&self) -> Option<f32> {
         let najdalej = self.siatka.najdalej(self.wysokosc_listy());
-        let droga = self.wysokosc_listy() - UCHWYT_SUWAKA;
-        (najdalej > 0.0 && droga > 0.0).then_some(self.przewiniecie / najdalej * droga)
+        let droga = self.wysokosc_listy() - UCHWYT_SUWAKA - 2.0 * BRZEG_SUWAKA;
+        (najdalej > 0.0 && droga > 0.0).then_some(BRZEG_SUWAKA + self.przewiniecie / najdalej * droga)
     }
-}
-
-pub fn prostokat(p: Prostokat) -> Bounds<Pixels> {
-    Bounds::new(point(px(p.x), px(p.y)), size(px(p.szer), px(p.wys)))
 }

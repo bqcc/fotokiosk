@@ -1,18 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod aplikacja;
+mod czesci;
 mod dotyk;
 mod ekrany;
+mod ikony;
+mod kafelki;
+mod motyw;
 mod odlozone;
 mod podglady;
 mod pomiar;
 
 use aplikacja::{Ekran, Kiosk, Wiadomosc};
-use dotyk::Faza;
-use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, PlatformInput, TouchEvent, TouchId, TouchPhase, WindowBounds,
-    WindowOptions, point, prelude::*, px, size,
-};
+use czesci::Dotykane;
+use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use nosniki::Nosnik;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rdzen::produkty::{self, Produkt};
@@ -22,6 +23,7 @@ use windows::Win32::Foundation::HWND;
 #[derive(Default)]
 struct Ustawienia {
     w_oknie: bool,
+    rozmiar: Option<(f32, f32)>,
     foldery: Vec<PathBuf>,
     pomiar: Option<PathBuf>,
 }
@@ -33,6 +35,13 @@ fn ustawienia() -> Result<Ustawienia, String> {
         let mut wartosc = || argumenty.next().map(PathBuf::from).ok_or("Brak wartości po argumencie");
         match a.to_str() {
             Some("--okno") => u.w_oknie = true,
+            // Wnętrze okna, np. 1920x1080 jak na kiosku.
+            Some("--rozmiar") => {
+                let tekst = wartosc()?.to_string_lossy().into_owned();
+                let liczby = tekst.split_once('x').and_then(|(s, w)| Some((s.parse().ok()?, w.parse().ok()?)));
+                u.rozmiar = Some(liczby.ok_or(format!("Zły rozmiar okna: {tekst}"))?);
+                u.w_oknie = true;
+            }
             Some("--folder") => u.foldery.push(wartosc()?),
             Some("--pomiar") => u.pomiar = Some(wartosc()?),
             _ => return Err(format!("Nieznany argument: {}", a.to_string_lossy())),
@@ -68,7 +77,8 @@ fn main() {
         Ok(p) => p,
         Err(e) => return pokaz_blad(&e),
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(ikony::Zasoby).run(move |cx: &mut App| {
+        cx.set_global(Dotykane::default());
         // Alt+F4 kończy program. Blokada wyjścia należy do etapu wdrożenia.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.spawn(async move |cx| {
@@ -94,7 +104,8 @@ async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Re
         }
     });
 
-    let ramka = cx.update(|cx| Bounds::centered(None, size(px(1600.0), px(900.0)), cx));
+    let (szer, wys) = u.rozmiar.unwrap_or((1600.0, 900.0));
+    let ramka = cx.update(|cx| Bounds::centered(None, size(px(szer), px(wys)), cx));
     let opcje = WindowOptions {
         window_bounds: Some(if u.w_oknie {
             WindowBounds::Windowed(ramka)
@@ -165,31 +176,21 @@ async fn uruchom(u: Ustawienia, produkty: Vec<Produkt>, cx: &mut AsyncApp) -> Re
     let dowolne: AnyWindowHandle = okno.into();
     cx.spawn(async move |cx| {
         while let Ok(palec) = palce.recv().await {
-            let skala = okno.update(cx, |kiosk, window, cx| {
+            // Poza listą zdjęć palec należy do przycisków, a czego one nie chcą, dostaje GPUI.
+            let do_gpui = okno.update(cx, |kiosk, window, cx| {
                 let skala = window.scale_factor();
-                (!kiosk.palec(palec, skala, cx)).then_some(skala)
+                if kiosk.palec(palec, skala, cx) {
+                    return Vec::new();
+                }
+                cx.notify();
+                cx.global::<Dotykane>().clone().palec(palec, skala)
             });
-            // Poza listą zdjęć palec obsługuje GPUI: stuknięcie w przycisk.
-            let wynik = match skala {
-                Ok(Some(skala)) => dowolne.update(cx, |_, window, cx| {
-                    let zdarzenie = TouchEvent {
-                        id: TouchId(palec.id.into()),
-                        phase: match palec.faza {
-                            Faza::Nacisk => TouchPhase::Started,
-                            Faza::Ruch => TouchPhase::Moved,
-                            Faza::Puszczenie => TouchPhase::Ended,
-                            Faza::Anulowanie => TouchPhase::Cancelled,
-                        },
-                        position: point(px(palec.x / skala), px(palec.y / skala)),
-                        ..Default::default()
-                    };
-                    window.dispatch_event(PlatformInput::Touch(zdarzenie), cx);
-                }),
-                Ok(None) => Ok(()),
-                Err(e) => Err(e),
-            };
-            if wynik.is_err() {
-                return;
+            let Ok(do_gpui) = do_gpui else { return };
+            for zdarzenie in do_gpui {
+                let wynik = dowolne.update(cx, |_, window, cx| window.dispatch_event(zdarzenie, cx));
+                if wynik.is_err() {
+                    return;
+                }
             }
         }
     })

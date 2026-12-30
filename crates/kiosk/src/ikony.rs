@@ -1,0 +1,64 @@
+//! Znaki i obrazki zaszyte w programie. Wszystkie znaki mają tę samą siatkę 24x24 i zaokrąglone
+//! linie, a kolor dostają dopiero na ekranie.
+
+use gpui::{AssetSource, Image, ImageFormat, Result, SharedString, Svg, prelude::*, px, rgb, svg};
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+};
+
+macro_rules! ikony {
+    ($($nazwa:ident = $plik:literal;)*) => {
+        $(pub const $nazwa: &str = $plik;)*
+        const PLIKI: &[(&str, &[u8])] = &[$(($plik, include_bytes!(concat!("../ikony/", $plik)))),*];
+    };
+}
+
+ikony! {
+    PENDRIVE = "pendrive.svg";
+    KARTA = "karta.svg";
+    DYSK = "dysk.svg";
+    PLYTA = "plyta.svg";
+    FOLDER = "folder.svg";
+    PRAWO = "prawo.svg";
+    LEWO = "lewo.svg";
+    GORA = "gora.svg";
+    DOL = "dol.svg";
+    PTASZEK = "ptaszek.svg";
+    KRZYZYK = "krzyzyk.svg";
+    KOSZ = "kosz.svg";
+    MINUS = "minus.svg";
+    PLUS = "plus.svg";
+    LUPA_PLUS = "lupa-plus.svg";
+    LUPA_MINUS = "lupa-minus.svg";
+    KALENDARZ = "kalendarz.svg";
+    ZEGAR = "zegar.svg";
+    UWAGA = "uwaga.svg";
+    INFORMACJA = "informacja.svg";
+    ZEPSUTE = "zepsute.svg";
+    ZDJECIA = "zdjecia.svg";
+    PALEC = "palec.svg";
+    RUCH = "ruch.svg";
+    WYJSCIE = "wyjscie.svg";
+    LISTA = "lista.svg";
+}
+
+/// Ilustracja na ekranie startowym.
+pub static ODBITKI: LazyLock<Arc<Image>> =
+    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../obrazy/odbitki.svg").to_vec())));
+
+pub struct Zasoby;
+
+impl AssetSource for Zasoby {
+    fn load(&self, sciezka: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(PLIKI.iter().find(|(nazwa, _)| *nazwa == sciezka).map(|(_, dane)| Cow::Borrowed(*dane)))
+    }
+
+    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
+        Ok(PLIKI.iter().map(|(nazwa, _)| SharedString::from(*nazwa)).collect())
+    }
+}
+
+pub fn ikona(nazwa: &'static str, bok: f32, kolor: u32) -> Svg {
+    svg().path(nazwa).flex_none().size(px(bok)).text_color(rgb(kolor))
+}
