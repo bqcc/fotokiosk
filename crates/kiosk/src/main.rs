@@ -4,6 +4,7 @@ mod aplikacja;
 mod czesci;
 mod dotyk;
 mod ekrany;
+mod formaty;
 mod ikony;
 mod kafelki;
 mod motyw;

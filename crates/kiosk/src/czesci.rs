@@ -7,9 +7,9 @@ use crate::{
     motyw::*,
 };
 use gpui::{
-    App, Bounds, Canvas, ClickEvent, Div, FontWeight, Global, IntoElement, MouseButton, MouseDownEvent,
+    App, Bounds, BoxShadow, Canvas, ClickEvent, Div, FontWeight, Global, IntoElement, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, PlatformInput, RenderOnce, SharedString, Stateful, TouchEvent, TouchId, TouchPhase,
-    Window, canvas, div, point, prelude::*, px, rgb,
+    Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 use rdzen::{
     Prostokat,
@@ -36,6 +36,11 @@ impl Dotykane {
     /// Przed każdym rysowaniem okna oraz pod pytaniem, które zasłania cały ekran.
     pub fn zapomnij_miejsca(&self) {
         self.0.borrow_mut().przyciski.clear();
+    }
+
+    /// Czy w tym miejscu leży przycisk. Palec na nim nie przewija tego, co jest pod spodem.
+    pub fn jest_przycisk(&self, x: f32, y: f32) -> bool {
+        self.0.borrow().przyciski.iter().any(|b| b.pole.zawiera(x, y))
     }
 
     /// Obsługuje palec poza listą zdjęć. Zwraca zdarzenia, które trzeba przekazać do GPUI.
@@ -356,6 +361,17 @@ pub fn ostrzezenie(tekst: impl Into<SharedString>) -> Div {
         .text_size(px(TRESC))
         .child(ikona(ikony::UWAGA, 32.0, UWAGA_TEKST))
         .child(div().min_w_0().child(tekst.into()))
+}
+
+/// Miękki cień tego, co leży na ekranie. Nie używać na przewijanej liście zdjęć.
+pub fn cien() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(CIEN).into(),
+        offset: point(px(0.0), px(6.0)),
+        blur_radius: px(18.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
 }
 
 /// Znak w kolorowym kole.

@@ -123,7 +123,7 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | Nr | Ekran | Co się dzieje |
 |---|---|---|
 | 1 | Start | „Podłącz telefon, pendrive lub kartę”. Przyciski: „Wybierz nośnik ręcznie”, „Popraw wysłane zlecenie” |
-| 2 | Format i papier | Od 1 do 3 wyborów. Po formacie pokazują się tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
+| 2 | Format i papier | Od 1 do 3 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
 | 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr, obrót, powiększenie, pełny kadr z białymi paskami |
 | 5 | Przegląd | Tylko wybrane zdjęcia, z podziałem na formaty. Można poprawić i usunąć |
@@ -132,13 +132,25 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 
 - **Cofnięcie i przejście dalej** pokazują okno z pytaniem i krótkim podsumowaniem.
 - **Tryb Łatwy** to przełącznik widoczny zawsze w tym samym miejscu. Zmienia rozmiar przycisków i napisów, ukrywa kadrowanie i szczegóły, pokazuje duży znacznik na całym zdjęciu. Wybór i wcześniejsze kadry zostają.
-- **Sortowanie:** wg dat (z zakresem od–do), wg folderów, a dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
+- **Kolejność i foldery:** wszystkie zdjęcia wg dat (z zakresem od–do) albo przeglądanie folderów, a dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
 - **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Pod zdjęciem widać np. „10x15 mat: 2, 13x18 błysk: 1”.
 - **Klient nie podaje danych osobowych.** W polu nazwiska program wpisuje „Kiosk” i numer zlecenia. Własny tekst w tym polu przeszedł w zleceniu 655.
 
-### Prostokąty 1:1
+### Lista formatów
 
-Prostokąty nakładają się na siebie, wspólny lewy dolny róg, wymiary z milimetrów w `kanaly.csv`. Największy mieszczący się format, 21x30, zajmuje 1147 x 790 pikseli, więc obok zostaje ok. 770 pikseli na listę. **30x40 i 30x45 nie zmieszczą się w wysokości ekranu** i dostaną opis „większe niż ekran”, z rysunkiem w skali. Przelicznik (dziś ok. 37,6 piksela na cm) ustawia się w panelu obsługi z linijką w ręku.
+Domyślna zakładka „Lista”: jeden wiersz na format, w nim papiery z ceną, osobno bez ramki i z białą ramką. Papiery stoją w stałych kolumnach. Bez prostokątów, bo niewiele mówiły, a formatów przybędzie. Dziś 8 formatów mieści się bez przewijania. Próba z 12 formatami i trzecim papierem nie wymagała zmian w programie.
+
+### Podgląd rzeczywisty
+
+Druga zakładka: odbitki 1:1 obok siebie, od najmniejszej, na wspólnej dolnej linii. Cztery najmniejsze widać od razu, dalsze przesuwa się palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery i ramkę.
+
+Wymiary pochodzą z milimetrów w `kanaly.csv`. Skala to 36,4 piksela na cm, z ekranu 52,5 x 29,6 cm (panel 23,8 cala). Odbitka stoi pionowo, jeśli się mieści, a większa leży. **30x40 i 30x45 są wyższe niż miejsce na ekranie**, więc ich dolnej części nie widać i mówi o tym napis. Skalę trzeba sprawdzić linijką na kiosku. Jej regulacja w panelu obsługi dojdzie w etapie 8.
+
+### Foldery
+
+Otwarty folder pokazuje najpierw podfoldery, potem swoje zdjęcia, jak w Eksploratorze Windows. Kafelek folderu ma nazwę, zdjęcie z jego wnętrza, liczbę zdjęć i liczbę wybranych, razem z podfolderami. Foldery bez zdjęć są pominięte.
+
+U góry jest ścieżka. Dotknięcie jej części przenosi do tego folderu, a „Folder wyżej” cofa o jeden. Długa ścieżka zachowuje początek i trzy ostatnie miejsca. Wybór zdjęć nie zależy od otwartego folderu.
 
 ## 6. Przewijanie a kadrowanie
 
@@ -159,9 +171,9 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 
 Aktywne jest zawsze **jedno** zdjęcie, wyraźnie oznaczone. Dzięki temu przy setkach zaznaczonych zdjęć nadal można przewijać palcem z każdego miejsca.
 
-**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Aktywne zdjęcie ma białe narożniki, za które zmienia się wielkość ramki. Palec łapie je w polu o ok. 16 pikseli większym niż rysunek i do 24 pikseli poza zdjęciem. W małych ramkach pole maleje, żeby zostało miejsce na przesuwanie, a przyciski pod zdjęciem mają pierwszeństwo.
+**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Aktywne zdjęcie ma białe narożniki, za które zmienia się wielkość ramki. Palec łapie je w polu o ok. 16 pikseli większym niż rysunek i do 28 pikseli poza zdjęciem. W małych ramkach pole maleje, żeby zostało miejsce na przesuwanie, a przyciski pod zdjęciem mają pierwszeństwo.
 
-**Układ zdjęć:** bez kwadratowego tła, każde zdjęcie w swoich proporcjach. Poziome i pionowe mają podobną powierzchnię, więc pionowe jest naprawdę wyższe: przy starcie poziome 4:3 ma ok. 600x450 pikseli, a pionowe ok. 450x600. Równych rzędów nie ma. Następne zdjęcie trafia w najwyższe wolne miejsce, także pod niższe zdjęcie stojące obok wyższego, a bok może się zmienić o −8% do +18%, żeby wypełnić szerokość. Zdjęcia zajmują tak 83–92% ekranu; w zwykłych rzędach z wyższymi pionowymi było to 66–84%.
+**Układ zdjęć:** bez kwadratowego tła, każde zdjęcie w swoich proporcjach. Poziome i pionowe mają podobną powierzchnię, więc pionowe jest naprawdę wyższe: przy starcie poziome 4:3 ma ok. 580x435 pikseli, a pionowe ok. 435x580. Odstęp to 28 pikseli (8 mm), żeby osoby starsze nie trafiały w sąsiednie zdjęcie. Równych rzędów nie ma. Następne zdjęcie trafia w najwyższe wolne miejsce, także pod niższe zdjęcie stojące obok wyższego, a bok może się zmienić o −8% do +18%, żeby wypełnić szerokość. Zdjęcia z paskami i odstępami zajmują tak co najmniej 82% listy, czego pilnuje test.
 
 Wyjątki od równej wielkości: panorama nie jest szersza od ekranu, a zdjęcie pionowe nie jest wyższe od widocznej listy. To drugie widać przy powiększeniu „2 w rzędzie”, gdzie pionowe są trochę mniejsze od poziomych.
 
@@ -270,7 +282,7 @@ Kolejność jak w sprawdzonym module: obrót EXIF, obrót klienta, kadr, zmniejs
 - kolejkę, ostatnie zlecenia i pominięte z powodem,
 - import CSV z listą zmian; nowe pozycje są ukryte do zatwierdzenia,
 - własne nazwy, ceny, kolejność i ukrywanie formatów, w osobnym pliku,
-- kalibrację prostokątów, stan licznika, wolne miejsce.
+- regulację skali podglądu rzeczywistego, stan licznika, wolne miejsce.
 
 **Bezpieczeństwo:**
 
@@ -288,13 +300,13 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Etap | Zakres | Gotowe, gdy |
 |---|---|---|
 | **1. Podstawowa aplikacja** (zrobione 30.12.2026) | Nośniki, lista i podglądy zdjęć, formaty i ceny z CSV, siatka z dotykiem, zaznaczanie, sztuki, ramka kadru. **Bez portu 1069 i bez zleceń** | Przewijanie 5000 zdjęć jest płynne, ramka zachowuje się jak w części 6 |
-| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)). Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
+| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Zostało: obejrzenie wyglądu na kiosku, sprawdzenie wielkości 1:1 linijką, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** | Przegląd wybranych, podsumowanie, wysłanie | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** | Cały ekran, obrót, powiększenie, pełny kadr z białymi paskami | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** | Android z podziałem, iPhone, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
-| **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, prostokąty 1:1, panel obsługi | Wszystkie punkty `plan.txt` spełnione |
+| **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
 | **9. Wdrożenie** | Próba bez druku, jedna odbitka, przejście na stałe według dokumentu 10 z paczki | Każdy druk za osobną zgodą. SPC zostaje zainstalowany jako droga powrotu |
 
 **Próbne wydruki do zaplanowania** (każdy za zgodą): kanał 080 z nowego programu, podziałka do zmierzenia przycięcia krawędzi, zdjęcie z iPhone'a, zlecenie z kilkuset zdjęciami.
@@ -328,6 +340,9 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Poprawianie wysłanego zlecenia | PIN obsługi |
 | Wielkość podglądów na starcie | 3 poziome w rzędzie, klient może zmienić (od 1 do 7) |
 | Układ zdjęć | Bez kwadratowego tła. Wszystkie zdjęcia podobnej wielkości, pionowe naprawdę wyższe od poziomych, nawet kosztem równych rzędów |
+| Odstęp między zdjęciami | Większy, bo osoby starsze mogą mieć problem |
+| Wybór formatu | Przejrzysta lista bez prostokątów. Druga zakładka: podgląd rzeczywisty 1:1, z wyborem papieru |
+| Foldery | Jak w Eksploratorze Windows albo na Macu, ze ścieżką u góry |
 | Inny nośnik w trakcie zlecenia | Pytanie „Zacząć nowe zlecenie?”, a stare czeka 24 godziny |
 | Wygląd | Nowoczesny, prosty i czytelny dla osób starszych. Kolejne ekrany budujemy z tych samych części |
 

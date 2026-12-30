@@ -1,7 +1,10 @@
 //! Stan kiosku i wszystko, co klient może w nim zmienić. Rysowanie jest w `ekrany`.
 
 use crate::{
+    czesci::Dotykane,
     dotyk::{Faza, Palec, teraz},
+    formaty::{Odbitki, WidokFormatow},
+    kafelki::OKLADKA,
     odlozone::{self, Odlozone, Zapisana},
     podglady::{Podglady, Widok, Wynik},
     pomiar::Pomiar,
@@ -10,6 +13,7 @@ use gpui::{App, Bounds, Context, Pixels, Window, point, px};
 use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
 use rdzen::{
     Prostokat,
+    foldery::{Kafle, Zawartosc},
     gesty::{Cel, Gesty, Skutek},
     kadr::Kadr,
     produkty::{Kanal, Produkt},
@@ -19,7 +23,8 @@ use rdzen::{
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    ffi::OsString,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -63,6 +68,7 @@ pub enum Okno {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sortowanie {
     Najnowsze,
+    /// Folder po folderze, jak w Eksploratorze Windows.
     Foldery,
 }
 
@@ -105,10 +111,21 @@ pub struct Kiosk {
     /// Miejsce na ekranie -> numer zdjęcia.
     pub kolejnosc: Vec<ZdjecieId>,
     pub sortowanie: Sortowanie,
+    /// Nazwy kolejnych folderów od nośnika do tego, który widać. Bez litery dysku, bo ten sam
+    /// pendrive może wrócić pod inną.
+    pub otwarty: Vec<OsString>,
+    /// Przewinięcie w każdym folderze powyżej otwartego. Powrót trafia w to samo miejsce.
+    wyzej: Vec<f32>,
+    /// Co jest w otwartym folderze. Puste, gdy lista pokazuje najnowsze.
+    pub zawartosc: Zawartosc,
+    /// Układ folderów nad zdjęciami.
+    pub kafle: Kafle,
     pub lista_gotowa: bool,
     pub blad_listy: Option<String>,
     pub pominiete: Pominiete,
 
+    pub widok_formatow: WidokFormatow,
+    pub odbitki: Odbitki,
     pub formaty: Vec<Kanal>,
     pub format: usize,
     pub wybor: Wybor,
@@ -165,9 +182,15 @@ impl Kiosk {
             proporcje: Vec::new(),
             kolejnosc: Vec::new(),
             sortowanie: Sortowanie::Najnowsze,
+            otwarty: Vec::new(),
+            wyzej: Vec::new(),
+            zawartosc: Zawartosc::default(),
+            kafle: Kafle::default(),
             lista_gotowa: false,
             blad_listy: None,
             pominiete: Pominiete::default(),
+            widok_formatow: WidokFormatow::Lista,
+            odbitki: Odbitki::default(),
             formaty: Vec::new(),
             format: 0,
             wybor: Wybor::default(),
@@ -316,19 +339,37 @@ impl Kiosk {
         self.do_przywrocenia.clear();
         self.przywrocone = false;
         self.sortowanie = Sortowanie::Najnowsze;
+        self.otwarty.clear();
+        self.wyzej.clear();
+        self.zawartosc = Zawartosc::default();
+        self.kafle = Kafle::default();
         self.lista_gotowa = false;
         self.blad_listy = None;
         self.pominiete = Pominiete::default();
         self.nosnik = None;
         self.odlaczony = false;
+        self.widok_formatow = WidokFormatow::Lista;
+        self.odbitki.zacznij_od_nowa();
         self.formaty.clear();
         self.format = 0;
         self.wybor.wyczysc();
         self.aktywne = None;
-        self.gesty = Gesty::default();
-        self.palce_listy.clear();
+        self.zapomnij_palce();
         self.przewiniecie = 0.0;
         self.wielkosc = WIELKOSC_NA_START;
+    }
+
+    /// Rozpoczęty gest dotyczył tego, czego już nie ma na ekranie.
+    fn zapomnij_palce(&mut self) {
+        self.gesty = Gesty::default();
+        self.palce_listy.clear();
+    }
+
+    pub fn przejdz(&mut self, ekran: Ekran, cx: &mut Context<Self>) {
+        self.ekran = ekran;
+        self.uwaga = false;
+        self.zapomnij_palce();
+        cx.notify();
     }
 
     fn zakoncz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,9 +499,12 @@ impl Kiosk {
 
     // ---- układ listy
 
+    /// Najpierw zdjęcia z otwartego folderu, potem cała reszta nośnika.
     fn mierz(&self) {
-        let nieznane = self.kolejnosc.iter().filter(|&&id| self.proporcje[id as usize] == 0.0);
-        let nieznane = nieznane.map(|&id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
+        let mut znane: Vec<_> = self.proporcje.iter().map(|&p| p != 0.0).collect();
+        let kolejno = self.kolejnosc.iter().copied().chain(0..self.zdjecia.len() as ZdjecieId);
+        let nieznane = kolejno.filter(|&id| !std::mem::replace(&mut znane[id as usize], true));
+        let nieznane = nieznane.map(|id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
         let (sesja, kanal) = (self.sesja, self.kanal.clone());
         self.podglady.mierz(nieznane, self.przerwij.clone(), move |znane| {
             kanal.send_blocking(Wiadomosc::Proporcje(sesja, znane)).is_ok()
@@ -476,14 +520,23 @@ impl Kiosk {
     }
 
     fn uloz(&mut self) {
-        let kotwica = self.siatka.kotwica(self.przewiniecie);
+        // Dopóki u góry widać foldery, one stoją w miejscu, a zdjęcia pod nimi mogą się przesunąć.
+        let sa_foldery = self.przewiniecie < self.kafle.wysokosc();
+        let kotwica = self.siatka.kotwica(self.przewiniecie).filter(|_| !sa_foldery);
         let proporcja = |&id: &ZdjecieId| match self.proporcje[id as usize] {
             0.0 => NIEZNANA_PROPORCJA,
             znana => znana,
         };
         let proporcje: Vec<_> = self.kolejnosc.iter().map(proporcja).collect();
         self.siatka_dla = (self.szerokosc_listy(), self.wysokosc_listy());
-        self.siatka = self.siatka.odswiezona(&proporcje, self.siatka_dla.0, self.siatka_dla.1, self.wielkosc);
+        self.kafle = Kafle::nowe(self.zawartosc.foldery.len(), self.siatka_dla.0);
+        self.siatka = self.siatka.odswiezona(
+            &proporcje,
+            self.siatka_dla.0,
+            self.siatka_dla.1,
+            self.wielkosc,
+            self.kafle.wysokosc(),
+        );
         self.nowe_proporcje = None;
         if let Some(k) = kotwica {
             self.przewiniecie = self.siatka.przewiniecie_do(k);
@@ -512,14 +565,20 @@ impl Kiosk {
 
     fn posortuj(&mut self) {
         let z = &self.zdjecia;
-        self.kolejnosc = (0..z.len() as ZdjecieId).collect();
         match self.sortowanie {
-            Sortowanie::Najnowsze => self.kolejnosc.sort_by(|&a, &b| {
-                let (a, b) = (&z[a as usize], &z[b as usize]);
-                b.zmieniony.cmp(&a.zmieniony).then_with(|| a.sciezka.cmp(&b.sciezka))
-            }),
+            Sortowanie::Najnowsze => {
+                self.zawartosc = Zawartosc::default();
+                self.kolejnosc = (0..z.len() as ZdjecieId).collect();
+                self.kolejnosc.sort_by(|&a, &b| {
+                    let (a, b) = (&z[a as usize], &z[b as usize]);
+                    b.zmieniony.cmp(&a.zmieniony).then_with(|| a.sciezka.cmp(&b.sciezka))
+                });
+            }
             Sortowanie::Foldery => {
-                self.kolejnosc.sort_by(|&a, &b| z[a as usize].sciezka.cmp(&z[b as usize].sciezka));
+                let korzen = self.nosnik.as_ref().map_or(Path::new(""), |n| &n.sciezka);
+                let sciezki = z.iter().map(|p| p.sciezka.strip_prefix(korzen).unwrap_or(&p.sciezka));
+                self.zawartosc = Zawartosc::nowa(sciezki, &self.otwarty);
+                self.kolejnosc.clone_from(&self.zawartosc.zdjecia);
             }
         }
         // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
@@ -530,10 +589,37 @@ impl Kiosk {
     pub fn ustaw_sortowanie(&mut self, s: Sortowanie, cx: &mut Context<Self>) {
         if self.sortowanie != s {
             self.sortowanie = s;
-            self.posortuj();
-            self.przewiniecie = 0.0;
+            self.pokaz_od(0.0);
             cx.notify();
         }
+    }
+
+    // ---- foldery
+
+    fn otworz_folder(&mut self, nr: usize) {
+        let Some(folder) = self.zawartosc.foldery.get(nr) else { return };
+        self.otwarty.push(folder.nazwa.clone());
+        self.wyzej.push(self.przewiniecie);
+        self.pokaz_od(0.0);
+    }
+
+    /// Poziom 0 to sam nośnik.
+    pub fn wroc_do_folderu(&mut self, poziom: usize, cx: &mut Context<Self>) {
+        let Some(&przewiniecie) = self.wyzej.get(poziom) else { return };
+        self.otwarty.truncate(poziom);
+        self.wyzej.truncate(poziom);
+        self.pokaz_od(przewiniecie);
+        cx.notify();
+    }
+
+    /// Lista z zupełnie inną zawartością, przewinięta w podane miejsce.
+    fn pokaz_od(&mut self, przewiniecie: f32) {
+        self.aktywne = None;
+        self.trzymane = None;
+        self.przewiniecie = 0.0;
+        self.siatka = Siatka::default();
+        self.posortuj();
+        self.przewiniecie = przewiniecie.min(self.siatka.najdalej(self.wysokosc_listy()));
     }
 
     // ---- formaty
@@ -595,6 +681,9 @@ impl Kiosk {
         if let Some(cel) = self.rog_aktywnego(x, y) {
             return cel;
         }
+        if let Some(nr) = self.kafle.traf(x, y) {
+            return Cel::Kafelek(nr);
+        }
         let Some((nr, czesc)) = self.siatka.traf(x, y) else { return Cel::Tlo };
         let id = self.kolejnosc[nr];
         let zaznaczone = self.wybor.pozycja(id, self.kanal()).is_some();
@@ -618,14 +707,22 @@ impl Kiosk {
         Some(Cel::Zdjecie { nr, aktywne: true, ramka: Some(ramka) })
     }
 
+    /// Część ekranu, w której sami rozpoznajemy gesty: lista zdjęć albo odbitki 1:1.
+    fn pole_gestow(&self) -> Option<Bounds<Pixels>> {
+        match self.ekran {
+            Ekran::Zdjecia => Some(self.pole_listy.get()),
+            Ekran::Format if self.widok_formatow == WidokFormatow::Rzeczywisty => Some(self.odbitki.pole.get()),
+            Ekran::Format | Ekran::Start => None,
+        }
+    }
+
     /// Zdarzenie palca. `false`: palec nie dotyczy listy i ma go obsłużyć GPUI.
     pub fn palec(&mut self, p: Palec, skala: f32, cx: &mut Context<Self>) -> bool {
+        let Some(pole) = self.pole_gestow() else { return false };
         let pozycja = point(px(p.x / skala), px(p.y / skala));
         if p.faza == Faza::Nacisk {
-            if self.okno.is_some()
-                || self.ekran != Ekran::Zdjecia
-                || !self.pole_listy.get().contains(&pozycja)
-            {
+            let na_przycisku = || cx.global::<Dotykane>().jest_przycisk(pozycja.x.into(), pozycja.y.into());
+            if self.okno.is_some() || !pole.contains(&pozycja) || na_przycisku() {
                 return false;
             }
             self.palce_listy.insert(p.id);
@@ -635,12 +732,16 @@ impl Kiosk {
         if matches!(p.faza, Faza::Puszczenie | Faza::Anulowanie) {
             self.palce_listy.remove(&p.id);
         }
-        let poczatek = self.pole_listy.get().origin;
-        let (x, y) = (f32::from(pozycja.x - poczatek.x), f32::from(pozycja.y - poczatek.y));
+        let (x, y) = (f32::from(pozycja.x - pole.origin.x), f32::from(pozycja.y - pole.origin.y));
+        // Odbitki przesuwają się w poziomie, więc dla gestów zamieniamy osie.
+        let poziomo = self.ekran == Ekran::Format;
+        let cel = |k: &Self| if poziomo { k.odbitki.cel(x, y) } else { k.cel(x, y) };
+        let cel = (p.faza == Faza::Nacisk).then(|| cel(self));
+        let (x, y) = if poziomo { (y, x) } else { (x, y) };
         let skutki = match p.faza {
             Faza::Nacisk => {
                 self.trzymane = None;
-                let cel = self.cel(x, y);
+                let cel = cel.unwrap_or(Cel::Tlo);
                 self.gesty.nacisk(p.id, x, y, p.czas, cel, p.pierwszy)
             }
             Faza::Ruch => self.gesty.ruch(p.id, x, y, p.czas),
@@ -650,7 +751,11 @@ impl Kiosk {
                 Vec::new()
             }
         };
-        self.zastosuj(skutki);
+        if poziomo {
+            self.gest_na_odbitkach(skutki);
+        } else {
+            self.zastosuj(skutki);
+        }
         cx.notify();
         true
     }
@@ -670,7 +775,11 @@ impl Kiosk {
 
     pub fn kolko(&mut self, dy: f32, cx: &mut Context<Self>) {
         self.gesty.zatrzymaj_rozped();
-        self.przewin(-dy);
+        if self.ekran == Ekran::Format {
+            self.odbitki.przewin(-dy);
+        } else {
+            self.przewin(-dy);
+        }
         cx.notify();
     }
 
@@ -721,6 +830,7 @@ impl Kiosk {
     fn stukniecie(&mut self, cel: Cel) {
         match cel {
             Cel::Tlo | Cel::Suwak => self.aktywne = None,
+            Cel::Kafelek(nr) => self.otworz_folder(nr),
             Cel::Zdjecie { nr, .. } => {
                 let id = self.kolejnosc[nr];
                 if self.podglady.uszkodzone(id) {
@@ -809,7 +919,9 @@ impl Kiosk {
             let obraz = if proporcja == 0.0 { pole } else { siatka::obraz_w_polu(pole, proporcja) };
             (id, (obraz.szer.max(obraz.wys) * skala) as u32)
         };
-        let na_ekranie: Vec<_> = widoczne.clone().map(potrzebne).collect();
+        let foldery = &self.zawartosc.foldery[self.kafle.widoczne(self.przewiniecie, wysokosc)];
+        let okladki = foldery.iter().map(|f| (f.okladka, (OKLADKA * skala) as u32));
+        let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).collect();
         let zapas: Vec<_> =
             dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
         let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko };

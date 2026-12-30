@@ -2,11 +2,13 @@
 //! układ zdjęć i rozstrzyganie gestów. Nic tu nie zależy od biblioteki ekranów,
 //! więc zmiana GPUI na inną nie rusza tego kodu.
 
+pub mod foldery;
 pub mod gesty;
 pub mod kadr;
 pub mod naciskanie;
 pub mod produkty;
 pub mod siatka;
+pub mod tasma;
 pub mod wybor;
 
 /// Prostokąt w pikselach ekranu.

@@ -2,10 +2,10 @@
 //! `rdzen::siatka`, więc nie ma po co budować z niego drzewa elementów i układać go drugi raz.
 //! W każdej klatce przewijania to najwięcej pracy, a kiosk ma słaby procesor.
 
-use crate::{aplikacja::Kiosk, ikony, motyw::*};
+use crate::{aplikacja::Kiosk, ekrany::zdjec, ikony, motyw::*};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PaintQuad, Pixels, RenderImage, Rgba, SharedString,
-    TextAlign, TextRun, TransformationMatrix, Window, canvas, fill, font, point, prelude::*, px, quad, rgb, rgba, size, transparent_black,
+    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PaintQuad, Pixels, RenderImage, Rgba, ShapedLine,
+    SharedString,    TextAlign, TextRun, TransformationMatrix, Window, canvas, fill, font, point, prelude::*, px, quad, rgb, rgba, size, transparent_black,
 };
 use rdzen::{
     Prostokat,
@@ -14,7 +14,7 @@ use rdzen::{
     siatka::{bok_rogu, ramka_na_ekranie},
     wybor::ZdjecieId,
 };
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 /// Zaokrąglenie zdjęcia, którego nikt nie wybrał. Wybrane ma ostre rogi, jak odbitka.
 const ROG_ZDJECIA: f32 = 6.0;
@@ -26,6 +26,9 @@ const ZAPAS_KARTY: f32 = 6.0;
 const SZEROKI_PASEK: f32 = 230.0;
 const KRESKA: f32 = 14.0;
 const PRZERWA: f32 = 10.0;
+
+/// Dłuższy bok zdjęcia, które wystaje z narysowanego folderu.
+pub const OKLADKA: f32 = 132.0;
 
 enum Zdjecie {
     Jest { obraz: Arc<RenderImage>, miejsce: Prostokat, ramka: Option<Ramka> },
@@ -62,6 +65,17 @@ struct Kafelek {
     zamowione_gdzie_indziej: bool,
 }
 
+/// Folder nad zdjęciami: rysunek, nazwa i ile zdjęć jest w środku.
+struct Teczka {
+    pole: Prostokat,
+    nazwa: SharedString,
+    zdjecia: SharedString,
+    okladka: Option<(Arc<RenderImage>, f32)>,
+    /// Ile zdjęć w środku klient już wybrał, także głębiej.
+    wybrane: usize,
+    wcisnieta: bool,
+}
+
 /// Przelicza współrzędne listy na okno. Najpierw przewinięcie, potem zaokrąglenie: wszystkie
 /// krawędzie kafelka jadą razem.
 #[derive(Clone, Copy)]
@@ -84,6 +98,7 @@ impl Kiosk {
             .filter(|&i| self.siatka.widac(i, self.przewiniecie, wysokosc))
             .map(|i| self.kafelek(i))
             .collect();
+        let teczki = self.teczki();
         let przewiniecie = self.przewiniecie;
         canvas(
             |_, _, _| {},
@@ -91,6 +106,7 @@ impl Kiosk {
                 let (x, y) = (f32::from(miejsce.origin.x), f32::from(miejsce.origin.y));
                 let ekran = Ekran { x, y: y - przewiniecie, skala: window.scale_factor() };
                 // Aktywne na końcu, żeby sąsiednie zdjęcia nie przykryły jego karty i uchwytów.
+                teczki.iter().for_each(|t| t.rysuj(ekran, window, cx));
                 let aktywny = |k: &&Kafelek| k.zaznaczenie.as_ref().is_some_and(|z| z.aktywne);
                 kafelki.iter().filter(|k| !aktywny(k)).for_each(|k| k.rysuj(ekran, window, cx));
                 kafelki.iter().filter(aktywny).for_each(|k| k.rysuj(ekran, window, cx));
@@ -98,6 +114,29 @@ impl Kiosk {
         )
         .absolute()
         .inset_0()
+    }
+
+    fn teczki(&self) -> Vec<Teczka> {
+        let widoczne = self.kafle.widoczne(self.przewiniecie, self.wysokosc_listy());
+        if widoczne.is_empty() {
+            return Vec::new();
+        }
+        // Zdjęcie wybrane w dwóch formatach liczy się raz.
+        let wybrane: HashSet<_> = self.wybor.pozycje().map(|(id, ..)| id).collect();
+        let wybrane = self.zawartosc.policz(wybrane.into_iter());
+        widoczne
+            .map(|i| {
+                let folder = &self.zawartosc.foldery[i];
+                Teczka {
+                    pole: self.kafle.pole(i),
+                    nazwa: folder.nazwa.to_string_lossy().into_owned().into(),
+                    zdjecia: zdjec(folder.zdjecia).into(),
+                    okladka: self.podglady.daj(folder.okladka).map(|w| (w.obraz.clone(), w.proporcja())),
+                    wybrane: wybrane[i],
+                    wcisnieta: self.gesty.nacisniety() == Some(Cel::Kafelek(i)),
+                }
+            })
+            .collect()
     }
 
     fn kafelek(&self, i: usize) -> Kafelek {
@@ -144,6 +183,47 @@ impl Kiosk {
         let inne: Vec<_> = inne.filter(|(k, _)| *k != self.kanal() && self.formaty.contains(k)).collect();
         let napisy: Vec<_> = inne.iter().map(|(k, p)| format!("{}: {}", self.produkt(*k).nazwa(), p.sztuki)).collect();
         (!inne.is_empty()).then(|| (napisy.join(", ").into(), inne.iter().map(|(_, p)| p.sztuki).sum()))
+    }
+}
+
+impl Teczka {
+    fn rysuj(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
+        let pole = ekran.na(self.pole);
+        let tlo = rgb(if self.wcisnieta { WCISNIETY } else { POWIERZCHNIA });
+        let obrys = rgb(if self.wybrane > 0 { NIEBIESKI } else { LINIA });
+        let grubosc = px(if self.wybrane > 0 { 3.0 } else { 1.0 });
+        window.paint_quad(quad(prostokat(pole), px(PROMIEN), tlo, grubosc, obrys, BorderStyle::Solid));
+
+        let teczka = Prostokat { x: (pole.x + (pole.szer - 164.0) / 2.0).round(), y: pole.y + 16.0, szer: 164.0, wys: 122.0 };
+        let tyl = Prostokat { y: teczka.y + 14.0, wys: teczka.wys - 14.0, ..teczka };
+        kwadrat(Prostokat { szer: 68.0, wys: 40.0, ..teczka }, 9.0, FOLDER_TYL, window);
+        kwadrat(tyl, 10.0, FOLDER_TYL, window);
+        let przod = teczka.y + 60.0;
+        if let Some((obraz, proporcja)) = &self.okladka {
+            // Dół zdjęcia jest schowany w folderze.
+            let wys = (OKLADKA / proporcja).min(92.0);
+            let szer = (wys * proporcja).min(OKLADKA);
+            let x = (pole.x + (pole.szer - szer) / 2.0).round();
+            let zdjecie = Prostokat { x, y: (przod + 36.0 - wys).round(), szer: szer.round(), wys: wys.round() };
+            kwadrat(zdjecie.powieksz(3.0), 3.0, POWIERZCHNIA, window);
+            _ = window.paint_image(prostokat(zdjecie), prostokat(zdjecie), px(0.0).into(), obraz.clone(), 0, false);
+        }
+        kwadrat(Prostokat { y: przod, wys: teczka.y + teczka.wys - przod, ..teczka }, 10.0, FOLDER_PRZOD, window);
+
+        let tekst = Prostokat { x: pole.x + 12.0, szer: pole.szer - 24.0, y: pole.y + 146.0, wys: 28.0 };
+        dwie_linie(self.nazwa.clone(), tekst, window, cx);
+        let dol = Prostokat { y: pole.y + pole.wys - 36.0, ..tekst };
+        napis(self.zdjecia.clone(), NAJMNIEJSZE, FontWeight::NORMAL, TEKST_DRUGI, dol, window, cx);
+
+        if self.wybrane > 0 {
+            let liczba = self.wybrane.to_string();
+            let szer = 54.0 + 13.0 * liczba.len() as f32;
+            let znaczek = Prostokat { x: pole.x + pole.szer - szer - 10.0, y: pole.y + 10.0, szer, wys: 40.0 };
+            kwadrat(znaczek, 20.0, NIEBIESKI, window);
+            znak(ikony::PTASZEK, znaczek.x + 24.0, znaczek.y + 20.0, 24.0, POWIERZCHNIA, window, cx);
+            let miejsce = Prostokat { x: znaczek.x + 36.0, szer: szer - 46.0, ..znaczek };
+            napis(liczba.into(), DROBNE, FontWeight::BOLD, POWIERZCHNIA, miejsce, window, cx);
+        }
     }
 }
 
@@ -370,24 +450,43 @@ fn znak(nazwa: &'static str, x: f32, y: f32, bok: f32, kolor: u32, window: &mut 
     _ = window.paint_svg(miejsce, nazwa.into(), None, TransformationMatrix::default(), rgb(kolor).into(), cx);
 }
 
+fn linia_tekstu(tekst: SharedString, rozmiar: f32, waga: FontWeight, kolor: u32, window: &Window) -> ShapedLine {
+    let mut kroj = font(CZCIONKA);
+    kroj.weight = waga;
+    let ciag = TextRun {
+        len: tekst.len(),
+        font: kroj,
+        color: rgb(kolor).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(tekst, px(rozmiar), &[ciag], None)
+}
+
+/// Nazwa folderu w jednej albo dwóch liniach. `pole` to pierwsza z nich, druga leży pod nią.
+fn dwie_linie(tekst: SharedString, pole: Prostokat, window: &mut Window, cx: &mut App) {
+    let waga = FontWeight::SEMIBOLD;
+    let linia = linia_tekstu(tekst.clone(), DROBNE, waga, TEKST, window);
+    if f32::from(linia.width()) <= pole.szer {
+        return napis(tekst, DROBNE, waga, TEKST, pole, window, cx);
+    }
+    let najdalej = linia.closest_index_for_x(px(pole.szer - 4.0));
+    // Łamiemy po odstępie albo znaku, którym ludzie zastępują go w nazwach.
+    let po_slowie = tekst[..najdalej].rfind([' ', '-', '_', '.']).map(|i| i + 1);
+    let koniec = po_slowie.filter(|&i| i > najdalej / 3).unwrap_or(najdalej);
+    let (gora, dol) = tekst.split_at(koniec);
+    let druga = Prostokat { y: pole.y + pole.wys, ..pole };
+    napis(gora.trim_end().to_string().into(), DROBNE, waga, TEKST, pole, window, cx);
+    napis(dol.trim_start().to_string().into(), DROBNE, waga, TEKST, druga, window, cx);
+}
+
 /// Jedna linia na środku pola. Za długa kończy się wielokropkiem.
 fn napis(tekst: SharedString, rozmiar: f32, waga: FontWeight, kolor: u32, pole: Prostokat, window: &mut Window, cx: &mut App) {
     if tekst.is_empty() {
         return;
     }
-    let mut kroj = font(CZCIONKA);
-    kroj.weight = waga;
-    let uloz = |tekst: SharedString| {
-        let ciag = TextRun {
-            len: tekst.len(),
-            font: kroj.clone(),
-            color: rgb(kolor).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        window.text_system().shape_line(tekst, px(rozmiar), &[ciag], None)
-    };
+    let uloz = |tekst: SharedString| linia_tekstu(tekst, rozmiar, waga, kolor, window);
     let mut linia = uloz(tekst.clone());
     if f32::from(linia.width()) > pole.szer {
         let miejsce = px(pole.szer) - uloz("…".into()).width();

@@ -56,6 +56,58 @@ impl Produkt {
     }
 }
 
+/// Jedna wielkość odbitki i wszystkie papiery, na których można ją zamówić.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Format<'a> {
+    pub nazwa: &'a str,
+    pub produkty: Vec<&'a Produkt>,
+}
+
+impl Format<'_> {
+    /// Najniższa cena i czy na każdym papierze jest taka sama.
+    pub fn cena(&self) -> (Grosze, bool) {
+        let ceny = || self.produkty.iter().map(|p| p.cena);
+        let najnizsza = ceny().min().unwrap_or_default();
+        (najnizsza, ceny().all(|c| c == najnizsza))
+    }
+
+    pub fn produkt(&self, papier: &str, biala_ramka: bool) -> Option<&Produkt> {
+        self.produkty.iter().copied().find(|p| p.papier == papier && p.biala_ramka == biala_ramka)
+    }
+
+    /// Czy nazwa to wymiary, przy których można dopisać „cm”.
+    pub fn w_cm(&self) -> bool {
+        self.nazwa.split('x').all(|bok| bok.parse::<f32>().is_ok())
+    }
+}
+
+/// Kolumny tabeli papierów w podanych formatach: papiery bez białej ramki, potem z ramką.
+/// Grupy, w której nic nie ma, nie zwraca.
+pub fn kolumny<'a>(formaty: &[Format<'a>]) -> Vec<(bool, Vec<&'a str>)> {
+    let grupa = |biala_ramka| {
+        let mut papiery: Vec<&str> = Vec::new();
+        for p in formaty.iter().flat_map(|f| &f.produkty).filter(|p| p.biala_ramka == biala_ramka) {
+            if !papiery.contains(&p.papier.as_str()) {
+                papiery.push(&p.papier);
+            }
+        }
+        (biala_ramka, papiery)
+    };
+    [grupa(false), grupa(true)].into_iter().filter(|(_, papiery)| !papiery.is_empty()).collect()
+}
+
+/// Produkty pogrupowane w formaty, od najmniejszego.
+pub fn formaty(produkty: &[Produkt]) -> Vec<Format<'_>> {
+    let mut formaty: Vec<Format> = Vec::new();
+    for p in produkty {
+        match formaty.iter_mut().find(|f| f.nazwa == p.format) {
+            Some(f) => f.produkty.push(p),
+            None => formaty.push(Format { nazwa: &p.format, produkty: vec![p] }),
+        }
+    }
+    formaty
+}
+
 /// Czyta `produkty-spc.csv` i `kanaly.csv`. Każda wątpliwość to błąd z numerem wiersza:
 /// zła cena albo wymiar nie może po cichu trafić na ekran klienta.
 /// Kanały ze znacznikiem Szablon=tak lub Pewne=nie są pomijane.
@@ -98,6 +150,11 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
         if pola[1].is_empty() || pola[2].is_empty() {
             return Err(blad("pusty format albo papier"));
         }
+        // Klient widzi jeden przycisk na format, papier i ramkę. Drugi taki sam by zniknął.
+        let biala_ramka = tak_nie(&pola[3], "Ramka")?;
+        if produkty.iter().any(|p| p.format == pola[1] && p.papier == pola[2] && p.biala_ramka == biala_ramka) {
+            return Err(blad("ten format, papier i ramka są już w innym wierszu"));
+        }
         let &(dluzszy_mm, krotszy_mm) = wymiary
             .get(&kanal)
             .ok_or_else(|| blad("tego kanału nie ma w kanaly.csv"))?;
@@ -105,7 +162,7 @@ pub fn wczytaj(produkty_csv: &str, kanaly_csv: &str) -> Result<Vec<Produkt>, Str
             kanal,
             format: pola[1].clone(),
             papier: pola[2].clone(),
-            biala_ramka: tak_nie(&pola[3], "Ramka")?,
+            biala_ramka,
             cena: Grosze::z_tekstu(&pola[4]).ok_or_else(|| blad("zła cena, ma być np. 1,00"))?,
             dluzszy_mm,
             krotszy_mm,
@@ -173,6 +230,24 @@ mod testy {
     }
 
     #[test]
+    fn formaty_od_najmniejszego_z_papierami_i_cena() {
+        let p = wczytaj(PRODUKTY, KANALY).unwrap();
+        let f = formaty(&p);
+        let nazwy: Vec<_> = f.iter().map(|f| f.nazwa).collect();
+        assert_eq!(nazwy, ["9x13", "10x15", "13x18", "15x21", "18x24", "21x30", "30x40", "30x45"]);
+        assert_eq!(f.iter().map(|f| f.produkty.len()).sum::<usize>(), p.len());
+        // Tabela ma wspólne kolumny dla wszystkich formatów, a pod jednym formatem tylko jego papiery.
+        assert_eq!(kolumny(&f), [(false, vec!["błysk", "mat"]), (true, vec!["błysk", "mat"])]);
+        assert_eq!(kolumny(&f[6..7]), [(false, vec!["mat"])]);
+        assert!(f[6].produkt("mat", false).is_some_and(|p| p.format == "30x40"));
+        assert_eq!((f[6].produkt("błysk", false), f[6].produkt("mat", true)), (None, None));
+        assert!(f.iter().all(Format::w_cm));
+        assert_eq!(f[1].cena(), (Grosze(100), true));
+        // 15x21 z białą ramką kosztuje dziś mniej niż bez niej.
+        assert_eq!(f[3].cena(), (Grosze(199), false));
+    }
+
+    #[test]
     fn bledy_nie_przechodza_po_cichu() {
         let blad = |z: &str, na: &str| wczytaj(&PRODUKTY.replacen(z, na, 1), KANALY).unwrap_err();
         assert!(blad("\"4,00\"", "\"4.00\"").contains("wiersz 2: zła cena"));
@@ -180,6 +255,7 @@ mod testy {
         assert!(blad("\"202\"", "\"201\"").contains("powtórzony"));
         assert!(blad("\"202\"", "\"300\"").contains("nie ma w kanaly.csv"));
         assert!(blad("\"Cena\"", "\"Koszt\"").contains("brak kolumny Cena"));
+        assert!(blad("\"21x30\";\"mat\"", "\"21x30\";\"błysk\"").contains("są już w innym wierszu"));
     }
 
     #[test]

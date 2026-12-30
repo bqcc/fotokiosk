@@ -13,7 +13,7 @@ pub const CZCIONKA: &str = "Segoe UI";
 pub const TLO: u32 = 0xF2F4F7;
 pub const POWIERZCHNIA: u32 = 0xFFFFFF;
 pub const TEKST: u32 = 0x111A2B;
-pub const TEKST_DRUGI: u32 = 0x465366;
+pub const TEKST_DRUGI: u32 = 0x424F62;
 /// Cienkie linie między częściami ekranu. Sama ozdoba.
 pub const LINIA: u32 = 0xD8DEE7;
 /// Krawędź przycisku: musi być widać, gdzie się kończy.
@@ -44,10 +44,16 @@ pub const CIEN_KADRU: u32 = 0x0A101AB8;
 pub const CIEN_PROPOZYCJI: u32 = 0x0A101A73;
 pub const OBWODKA: u32 = 0x0A101A73;
 pub const TROJPODZIAL: u32 = 0xFFFFFF99;
+/// Cień pod kartami i odbitkami.
+pub const CIEN: u32 = 0x0A1A3324;
+/// Folder ma kolor znany z Eksploratora Windows. To jedyny żółty rysunek na ekranie.
+pub const FOLDER_TYL: u32 = 0xE0A526;
+pub const FOLDER_PRZOD: u32 = 0xFFD56B;
+
 /// Przyciemnienie ekranu pod pytaniem.
 pub const ZASLONA: u32 = 0x0A101AB3;
 
-// ---- pismo. Na kiosku 24 piksele to 6,4 mm. Mniejszego niż DROBNE nie używać.
+// ---- pismo. Na kiosku 24 piksele to 6,6 mm. Mniejszego niż DROBNE nie używać.
 
 pub const POWITANIE: f32 = 88.0;
 pub const TYTUL: f32 = 42.0;
@@ -58,7 +64,7 @@ pub const DROBNE: f32 = 22.0;
 /// Tylko druga linia w pasku pod zdjęciem.
 pub const NAJMNIEJSZE: f32 = 20.0;
 
-// ---- wymiary. 37,6 piksela to na kiosku 1 cm.
+// ---- wymiary. 36,4 piksela to na kiosku 1 cm.
 
 pub const MARGINES: f32 = 32.0;
 pub const GORNA_BELKA: f32 = 88.0;
@@ -99,6 +105,7 @@ mod testy {
             (TEKST, NIEBIESKI_JASNY),
             (TEKST, WCISNIETY),
             (TEKST_DRUGI, POWIERZCHNIA),
+            (TEKST_DRUGI, NIEBIESKI_JASNY),
             (UWAGA_TEKST, UWAGA),
         ];
         for (tekst, tlo) in najwazniejsze {

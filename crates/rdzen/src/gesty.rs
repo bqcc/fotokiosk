@@ -28,6 +28,8 @@ pub enum Cel {
     /// `ramka` mówi, za co palec złapałby kadr. `None` dla niezaznaczonego.
     Zdjecie { nr: usize, aktywne: bool, ramka: Option<Uchwyt> },
     Przycisk { nr: usize, zmiana: i32 },
+    /// Coś, co można tylko stuknąć: folder nad zdjęciami albo odbitka na podglądzie rzeczywistym.
+    Kafelek(usize),
     Suwak,
 }
 

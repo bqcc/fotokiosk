@@ -12,7 +12,9 @@ use std::{
     thread,
 };
 
-const ODSTEP: f32 = 16.0;
+/// Między zdjęciami. Na kiosku 28 pikseli to 8 mm: palec trafia w jedno zdjęcie, a oko widzi,
+/// do którego należą przyciski.
+pub const ODSTEP: f32 = 28.0;
 /// Pasek pod zdjęciem. Cała jego wysokość reaguje na palec: na kiosku 68 pikseli to 1,8 cm.
 const PASEK: f32 = 68.0;
 /// Średnica narysowanych przycisków − i +.
@@ -38,8 +40,8 @@ const ZAPAS_ROGU: f32 = 16.0;
 /// Taką część krótszego boku ramki może zająć jeden róg. Reszta służy do przesuwania.
 const NAJWIEKSZY_ROG: f32 = 0.38;
 /// Róg łapie też tuż obok zdjęcia, bo tam zwykle leży krawędź ramki, a palec celuje w sam
-/// jej wierzchołek. To odstęp między zdjęciami i 8 pikseli sąsiedniego.
-const ROG_POZA_ZDJECIEM: f32 = 24.0;
+/// jej wierzchołek. Sięga do sąsiedniego zdjęcia, ale nic mu nie zabiera.
+const ROG_POZA_ZDJECIEM: f32 = ODSTEP;
 
 /// Tyle zdjęć na każdy stopień wielkości ma odcinek układany osobno.
 const ODCINEK: usize = 20;
@@ -86,12 +88,20 @@ pub struct Kotwica {
 
 impl Siatka {
     pub fn nowa(proporcje: &[f32], szerokosc: f32, wysokosc_okna: f32, wielkosc: usize) -> Self {
-        Self::default().odswiezona(proporcje, szerokosc, wysokosc_okna, wielkosc)
+        Self::default().odswiezona(proporcje, szerokosc, wysokosc_okna, wielkosc, 0.0)
     }
 
     /// Układ dla podanych proporcji (szerokość / wysokość), w kolejności na ekranie.
     /// Odcinki, w których nic się nie zmieniło, przepisuje bez liczenia od nowa.
-    pub fn odswiezona(&self, proporcje: &[f32], szerokosc: f32, wysokosc_okna: f32, wielkosc: usize) -> Self {
+    /// `nad`: tyle miejsca nad pierwszym zdjęciem zajmują foldery.
+    pub fn odswiezona(
+        &self,
+        proporcje: &[f32],
+        szerokosc: f32,
+        wysokosc_okna: f32,
+        wielkosc: usize,
+        nad: f32,
+    ) -> Self {
         let wielkosc = wielkosc.clamp(*WIELKOSCI.start(), *WIELKOSCI.end());
         let w = Wymiary::nowe(szerokosc, wysokosc_okna, wielkosc);
         let ile = proporcje.len();
@@ -100,7 +110,7 @@ impl Siatka {
             dla: (szerokosc, wysokosc_okna, wielkosc),
             pola: Vec::with_capacity(ile),
             dol: Vec::with_capacity(ile),
-            wysokosc: ODSTEP,
+            wysokosc: ODSTEP + nad,
         };
         if wielkosc == 1 {
             for &p in proporcje {
@@ -573,7 +583,7 @@ mod testy {
     /// Pionowe zdjęcie jest obróconym poziomym, a nie poziomym zmniejszonym do jego wysokości.
     #[test]
     fn pionowe_i_poziome_maja_te_sama_wielkosc() {
-        for (wielkosc, dlugi) in [(3, 600.0), (4, 446.0), (5, 354.0), (7, 249.0)] {
+        for (wielkosc, dlugi) in [(3, 581.0), (4, 429.0), (5, 338.0), (7, 233.0)] {
             let proporcje: Vec<_> = mieszanka(2000).iter().map(|&p| if p < 1.0 { 0.75 } else { 4.0 / 3.0 }).collect();
             let s = Siatka::nowa(&proporcje, SZER, WYS, wielkosc);
             for (i, &p) in proporcje.iter().enumerate() {
@@ -620,9 +630,9 @@ mod testy {
     fn zdjecia_sa_wieksze_niz_w_kwadratach() {
         // Pierwszy układ na kiosku: kwadrat 446 pikseli, więc poziome 4:3 miało 446 x 335.
         let poziome = Siatka::nowa(&[4.0 / 3.0; 100], SZER, WYS, WIELKOSC_NA_START).pole(0);
-        assert!(poziome.szer > 590.0 && poziome.wys > 440.0, "{poziome:?}");
+        assert!(poziome.szer > 570.0 && poziome.wys > 430.0, "{poziome:?}");
         let pionowe = Siatka::nowa(&[0.75; 100], SZER, WYS, WIELKOSC_NA_START).pole(0);
-        assert!(pionowe.szer > 440.0 && pionowe.wys > 590.0, "{pionowe:?}");
+        assert!(pionowe.szer > 420.0 && pionowe.wys > 560.0, "{pionowe:?}");
         // Gdy wszystkie zdjęcia są takie same, dwa sąsiednie stopnie mogą dać ten sam układ,
         // ale trzy już nie. Program przeskakuje taki pusty stopień.
         for proporcja in [4.0 / 3.0, 0.75, 1.5, 0.5625] {
@@ -675,9 +685,23 @@ mod testy {
         }
         assert_ne!(przewiniecie, nowe);
         // Przepisane odcinki są takie same jak policzone od nowa, także po skróceniu listy.
-        assert!(przed.odswiezona(&znane, SZER, WYS, 3).wyglada_jak(&po));
-        assert!(po.odswiezona(&znane[..1000], SZER, WYS, 3).wyglada_jak(&Siatka::nowa(&znane[..1000], SZER, WYS, 3)));
-        assert!(po.odswiezona(&znane, SZER, WYS, 4).wyglada_jak(&Siatka::nowa(&znane, SZER, WYS, 4)));
+        assert!(przed.odswiezona(&znane, SZER, WYS, 3, 0.0).wyglada_jak(&po));
+        assert!(po.odswiezona(&znane[..1000], SZER, WYS, 3, 0.0).wyglada_jak(&Siatka::nowa(&znane[..1000], SZER, WYS, 3)));
+        assert!(po.odswiezona(&znane, SZER, WYS, 4, 0.0).wyglada_jak(&Siatka::nowa(&znane, SZER, WYS, 4)));
+    }
+
+    #[test]
+    fn foldery_nad_zdjeciami_tylko_je_obnizaja() {
+        let p = mieszanka(400);
+        let (bez, z) = (Siatka::nowa(&p, SZER, WYS, 3), Siatka::default().odswiezona(&p, SZER, WYS, 3, 500.0));
+        for i in 0..p.len() {
+            assert_eq!(z.pole(i), Prostokat { y: bez.pole(i).y + 500.0, ..bez.pole(i) });
+        }
+        // Folder na górze zniknął albo doszedł: odcinki przepisane, tylko niżej.
+        assert!(bez.odswiezona(&p, SZER, WYS, 3, 500.0).wyglada_jak(&z));
+        // Sam folder z podfolderami, bez zdjęć.
+        let puste = Siatka::default().odswiezona(&[], SZER, WYS, 3, 2000.0);
+        assert_eq!((puste.najdalej(WYS), puste.kotwica(300.0)), (2000.0 + ODSTEP - WYS, None));
     }
 
     #[test]

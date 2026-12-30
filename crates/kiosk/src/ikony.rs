@@ -8,8 +8,8 @@ use std::{
 };
 
 macro_rules! ikony {
-    ($($nazwa:ident = $plik:literal;)*) => {
-        $(pub const $nazwa: &str = $plik;)*
+    ($($(#[$opis:meta])* $nazwa:ident = $plik:literal;)*) => {
+        $($(#[$opis])* pub const $nazwa: &str = $plik;)*
         const PLIKI: &[(&str, &[u8])] = &[$(($plik, include_bytes!(concat!("../ikony/", $plik)))),*];
     };
 }
@@ -22,6 +22,8 @@ ikony! {
     FOLDER = "folder.svg";
     PRAWO = "prawo.svg";
     LEWO = "lewo.svg";
+    /// Między miejscami na ścieżce folderów.
+    WGLAB = "wglab.svg";
     GORA = "gora.svg";
     DOL = "dol.svg";
     PTASZEK = "ptaszek.svg";
@@ -41,6 +43,7 @@ ikony! {
     RUCH = "ruch.svg";
     WYJSCIE = "wyjscie.svg";
     LISTA = "lista.svg";
+    LINIJKA = "linijka.svg";
 }
 
 /// Ilustracja na ekranie startowym.
