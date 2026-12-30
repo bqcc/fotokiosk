@@ -43,6 +43,7 @@ Wszystkie istniejące ekrany mają nowy wygląd. Następne budować z tych samyc
 - **Jeden zielony przycisk na ekranie**, zawsze w prawym dolnym rogu: następny krok. Powrót jest w lewym dolnym. Czerwony tylko przy kasowaniu.
 - **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
 - **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok.
+- **Zaznaczone zdjęcie leży z przyciskami na jasnoniebieskiej karcie** i ma ptaszek. To, które klient obrabia, leży na pełnej niebieskiej i ma uchwyty ramki.
 - **Napisy od 20 pikseli**, zwykłe 24. Przyciski od 64 pikseli, − i + pod zdjęciem 56.
 - **Ekran 1920x1080, tylko dotyk.** 37,6 piksela to ok. 1 cm. Klienci to często osoby starsze.
 - **Zasady gestów** z części 6 planu. Kiedy lista się przewija, dotyk zdjęcia nie rusza ramki.

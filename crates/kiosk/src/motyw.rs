@@ -24,6 +24,8 @@ pub const PUSTE: u32 = 0xE1E6ED;
 pub const NIEBIESKI: u32 = 0x0B5CAD;
 pub const NIEBIESKI_WCISNIETY: u32 = 0x073E77;
 pub const NIEBIESKI_JASNY: u32 = 0xE5EFFA;
+/// Karta pod zaznaczonym zdjęciem. Ciemniejsza od `NIEBIESKI_JASNY`, żeby odcinała się od tła.
+pub const NIEBIESKI_KARTY: u32 = 0xC9DFF7;
 pub const ZIELONY: u32 = 0x12753A;
 pub const ZIELONY_WCISNIETY: u32 = 0x0A4F26;
 pub const ZIELONY_JASNY: u32 = 0xE2F3E8;
@@ -40,7 +42,7 @@ pub const WYLACZONY_TEKST: u32 = 0x4E5B6E;
 /// Prawie czarny z kryciem w dwóch ostatnich cyfrach. Na zdjęciu.
 pub const CIEN_KADRU: u32 = 0x0A101AB8;
 pub const CIEN_PROPOZYCJI: u32 = 0x0A101A73;
-pub const OBWODKA: u32 = 0x0A101AD9;
+pub const OBWODKA: u32 = 0x0A101A73;
 pub const TROJPODZIAL: u32 = 0xFFFFFF99;
 /// Przyciemnienie ekranu pod pytaniem.
 pub const ZASLONA: u32 = 0x0A101AB3;

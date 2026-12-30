@@ -4,8 +4,8 @@
 
 use crate::{aplikacja::Kiosk, ikony, motyw::*};
 use gpui::{
-    App, BorderStyle, Bounds, FontWeight, Pixels, RenderImage, SharedString, TextAlign, TextRun,
-    TransformationMatrix, Window, canvas, fill, font, point, prelude::*, px, quad, rgb, rgba, size, transparent_black,
+    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PaintQuad, Pixels, RenderImage, Rgba, SharedString,
+    TextAlign, TextRun, TransformationMatrix, Window, canvas, fill, font, point, prelude::*, px, quad, rgb, rgba, size, transparent_black,
 };
 use rdzen::{
     Prostokat,
@@ -19,10 +19,13 @@ use std::{ops::Range, sync::Arc};
 /// Zaokrąglenie zdjęcia, którego nikt nie wybrał. Wybrane ma ostre rogi, jak odbitka.
 const ROG_ZDJECIA: f32 = 6.0;
 const OBRYS_PASKA: f32 = 2.0;
+/// O tyle karta zaznaczonego zdjęcia wystaje poza nie. Dwie sąsiednie nie mogą się zetknąć,
+/// więc musi być mniejszy niż połowa `ODSTEP` z `siatka.rs`.
+const ZAPAS_KARTY: f32 = 6.0;
 /// Węższy pasek ma miejsce tylko na krótkie napisy.
 const SZEROKI_PASEK: f32 = 230.0;
-const KRESKA: f32 = 18.0;
-const PRZERWA: f32 = 11.0;
+const KRESKA: f32 = 14.0;
+const PRZERWA: f32 = 10.0;
 
 enum Zdjecie {
     Jest { obraz: Arc<RenderImage>, miejsce: Prostokat, ramka: Option<Ramka> },
@@ -87,7 +90,10 @@ impl Kiosk {
             move |miejsce, _, window, cx| {
                 let (x, y) = (f32::from(miejsce.origin.x), f32::from(miejsce.origin.y));
                 let ekran = Ekran { x, y: y - przewiniecie, skala: window.scale_factor() };
-                kafelki.iter().for_each(|k| k.rysuj(ekran, window, cx));
+                // Aktywne na końcu, żeby sąsiednie zdjęcia nie przykryły jego karty i uchwytów.
+                let aktywny = |k: &&Kafelek| k.zaznaczenie.as_ref().is_some_and(|z| z.aktywne);
+                kafelki.iter().filter(|k| !aktywny(k)).for_each(|k| k.rysuj(ekran, window, cx));
+                kafelki.iter().filter(aktywny).for_each(|k| k.rysuj(ekran, window, cx));
             },
         )
         .absolute()
@@ -144,12 +150,12 @@ impl Kiosk {
 impl Kafelek {
     fn rysuj(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
         let pole = ekran.na(self.pole);
+        if let Some(z) = &self.zaznaczenie {
+            karta(pole, ekran.na(self.pasek), z.aktywne, window);
+        }
         match &self.zdjecie {
             Zdjecie::Jest { obraz, miejsce, ramka } => {
                 let miejsce = ekran.na(*miejsce);
-                if let Some(z) = &self.zaznaczenie {
-                    obwodka(miejsce, z.aktywne, window);
-                }
                 let rog = if self.zaznaczenie.is_some() { 0.0 } else { ROG_ZDJECIA };
                 let b = prostokat(miejsce);
                 // Nieudane wgranie obrazu do karty graficznej zostawia puste miejsce do następnej klatki.
@@ -161,9 +167,6 @@ impl Kafelek {
             }
             Zdjecie::Wczytuje | Zdjecie::Uszkodzone => {
                 kwadrat(pole, ROG_ZDJECIA, PUSTE, window);
-                if let Some(z) = &self.zaznaczenie {
-                    obwodka(pole, z.aktywne, window);
-                }
                 if matches!(self.zdjecie, Zdjecie::Uszkodzone) {
                     let srodek = pole.y + pole.wys / 2.0;
                     znak(ikony::ZEPSUTE, pole.x + pole.szer / 2.0, srodek - 34.0, 56.0, TEKST_DRUGI, window, cx);
@@ -175,7 +178,12 @@ impl Kafelek {
             }
         }
         match &self.zaznaczenie {
-            Some(z) => z.rysuj(ekran.na(self.przyciski), window, cx),
+            Some(z) => {
+                z.rysuj(ekran.na(self.przyciski), window, cx);
+                if !z.aktywne {
+                    ptaszek(pole, window, cx);
+                }
+            }
             None => {
                 let (waga, kolor) = if self.zamowione_gdzie_indziej {
                     (FontWeight::SEMIBOLD, NIEBIESKI)
@@ -245,49 +253,72 @@ fn rysuj_ramke(obraz: Prostokat, r: Prostokat, ramka: &Ramka, aktywne: bool, win
     if ramka.trzymana {
         // Linie trójpodziału pomagają ustawić horyzont i twarz.
         for t in [1.0 / 3.0, 2.0 / 3.0] {
-            let pion = Prostokat { x: r.x + r.szer * t - 1.0, szer: 2.0, ..r };
-            let poziom = Prostokat { y: r.y + r.wys * t - 1.0, wys: 2.0, ..r };
+            let pion = Prostokat { x: (r.x + r.szer * t).round(), szer: 1.0, ..r };
+            let poziom = Prostokat { y: (r.y + r.wys * t).round(), wys: 1.0, ..r };
             window.paint_quad(fill(prostokat(pion), rgba(TROJPODZIAL)));
             window.paint_quad(fill(prostokat(poziom), rgba(TROJPODZIAL)));
         }
     }
-    // Biała linia z ciemną obwódką po obu stronach: widać ją i na śniegu, i na nocnym niebie.
-    let linia = if aktywne { 4.0 } else { 3.0 };
+    let linia = if aktywne { 3.0 } else { 2.0 };
     if ramka.klienta {
         ramka_ciagla(r, linia, window);
     } else {
         ramka_przerywana(r, linia, window);
     }
     if aktywne {
-        let bok = bok_rogu(r);
-        let grubosc = (bok * 0.24).round().clamp(4.0, 10.0);
-        let katowniki = [(r.x, r.y), (prawo - bok, r.y), (r.x, dol - bok), (prawo - bok, dol - bok)];
-        for (nr, (x, y)) in katowniki.into_iter().enumerate() {
-            let (w_prawo, w_dol) = (nr % 2 == 1, nr >= 2);
-            let poziom = Prostokat { x, y: if w_dol { y + bok - grubosc } else { y }, szer: bok, wys: grubosc };
-            let pion = Prostokat { x: if w_prawo { x + bok - grubosc } else { x }, y, szer: grubosc, wys: bok };
-            for p in [poziom, pion] {
-                window.paint_quad(fill(prostokat(p.powieksz(2.0)), rgba(OBWODKA)).corner_radii(px(4.0)));
-            }
-            for p in [poziom, pion] {
-                kwadrat(p, 2.0, POWIERZCHNIA, window);
-            }
+        narozniki(r, window);
+    }
+}
+
+/// Uchwyty w rogach. Leżą na zewnątrz linii, żeby nie zasłaniały tego, co będzie na odbitce.
+fn narozniki(r: Prostokat, window: &mut Window) {
+    let bok = bok_rogu(r);
+    let grubosc = (bok * 0.19).round().clamp(4.0, 8.0);
+    let (calosc, zero) = (r.powieksz(grubosc), px(0.0));
+    let ramie = bok + grubosc;
+    for (w_prawo, w_dol) in [(false, false), (true, false), (false, true), (true, true)] {
+        let naroznik = Prostokat {
+            x: if w_prawo { calosc.x + calosc.szer - ramie } else { calosc.x },
+            y: if w_dol { calosc.y + calosc.wys - ramie } else { calosc.y },
+            szer: ramie,
+            wys: ramie,
+        };
+        for (zapas, kolor) in [(1.5, rgba(OBWODKA)), (0.0, rgb(POWIERZCHNIA))] {
+            let gruby = px(grubosc + 2.0 * zapas);
+            let boki = Edges {
+                top: if w_dol { zero } else { gruby },
+                bottom: if w_dol { gruby } else { zero },
+                left: if w_prawo { zero } else { gruby },
+                right: if w_prawo { gruby } else { zero },
+            };
+            let promien = |ten: bool| if ten { px(3.0 + zapas) } else { zero };
+            let rogi = Corners {
+                top_left: promien(!w_prawo && !w_dol),
+                top_right: promien(w_prawo && !w_dol),
+                bottom_left: promien(!w_prawo && w_dol),
+                bottom_right: promien(w_prawo && w_dol),
+            };
+            let b = prostokat(naroznik.powieksz(zapas));
+            window.paint_quad(quad(b, rogi, transparent_black(), boki, kolor, BorderStyle::Solid));
         }
     }
 }
 
+/// Biała linia z miękką ciemną obwódką: widać ją i na śniegu, i na nocnym niebie.
 fn ramka_ciagla(r: Prostokat, linia: f32, window: &mut Window) {
-    let obrys = |p: Prostokat, grubosc: f32, kolor: gpui::Rgba| {
-        quad(prostokat(p), px(0.0), transparent_black(), px(grubosc), kolor, BorderStyle::Solid)
-    };
     window.paint_quad(obrys(r, linia + 2.0, rgba(OBWODKA)));
     window.paint_quad(obrys(r.powieksz(-1.0), linia, rgb(POWIERZCHNIA)));
 }
 
-/// Kreski rozkładają się równo na każdym boku, więc w rogach zawsze jest kreska, a nie przerwa.
+fn obrys(r: Prostokat, grubosc: f32, kolor: Rgba) -> PaintQuad {
+    quad(prostokat(r), px(0.0), transparent_black(), px(grubosc), kolor, BorderStyle::Solid)
+}
+
+/// Białe kreski na ciemnej linii. Rozkładają się równo na każdym boku, więc w rogach zawsze
+/// jest kreska, a nie przerwa.
 fn ramka_przerywana(r: Prostokat, linia: f32, window: &mut Window) {
+    window.paint_quad(obrys(r, linia + 2.0, rgba(OBWODKA)));
     let r = r.powieksz(-1.0);
-    let mut kreski = Vec::with_capacity(64);
     let rozloz = |dlugosc: f32| {
         let kreska = KRESKA.min(dlugosc);
         let ile = ((dlugosc + PRZERWA) / (KRESKA + PRZERWA)).round().max(2.0);
@@ -295,23 +326,32 @@ fn ramka_przerywana(r: Prostokat, linia: f32, window: &mut Window) {
     };
     for d in rozloz(r.szer) {
         for y in [r.y, r.y + r.wys - linia] {
-            kreski.push(Prostokat { x: r.x + d, y, szer: KRESKA.min(r.szer), wys: linia });
+            kwadrat(Prostokat { x: r.x + d, y, szer: KRESKA.min(r.szer), wys: linia }, linia / 2.0, POWIERZCHNIA, window);
         }
     }
     for d in rozloz(r.wys) {
         for x in [r.x, r.x + r.szer - linia] {
-            kreski.push(Prostokat { x, y: r.y + d, szer: linia, wys: KRESKA.min(r.wys) });
+            kwadrat(Prostokat { x, y: r.y + d, szer: linia, wys: KRESKA.min(r.wys) }, linia / 2.0, POWIERZCHNIA, window);
         }
     }
-    kreski.iter().for_each(|k| window.paint_quad(fill(prostokat(k.powieksz(1.0)), rgba(OBWODKA))));
-    kreski.iter().for_each(|k| window.paint_quad(fill(prostokat(*k), rgb(POWIERZCHNIA))));
 }
 
-/// Obwódka na zewnątrz zdjęcia, żeby niczego na nim nie zasłaniała.
-fn obwodka(zdjecie: Prostokat, aktywne: bool, window: &mut Window) {
-    let g = if aktywne { 6.0 } else { 4.0 };
-    let (b, tlo, kolor) = (prostokat(zdjecie.powieksz(g)), transparent_black(), rgb(NIEBIESKI));
-    window.paint_quad(quad(b, px(g + 2.0), tlo, px(g), kolor, BorderStyle::Solid));
+/// Wspólne tło zdjęcia i jego przycisków. Zaznaczone leży na jasnej karcie z obrysem,
+/// a to, które klient właśnie obrabia, na pełnej niebieskiej.
+fn karta(pole: Prostokat, pasek: Prostokat, aktywne: bool, window: &mut Window) {
+    let calosc = Prostokat { wys: pasek.y + pasek.wys - pole.y, ..pole }.powieksz(ZAPAS_KARTY);
+    let tlo = rgb(if aktywne { NIEBIESKI } else { NIEBIESKI_KARTY });
+    window.paint_quad(quad(prostokat(calosc), px(PROMIEN), tlo, px(4.0), rgb(NIEBIESKI), BorderStyle::Solid));
+}
+
+/// Znacznik na zdjęciu już zaznaczonym. Aktywne go nie ma, bo w rogu jest uchwyt ramki.
+fn ptaszek(pole: Prostokat, window: &mut Window, cx: &mut App) {
+    let (x, y) = (pole.x + pole.szer - 30.0, pole.y + 30.0);
+    for (srednica, kolor) in [(48.0, POWIERZCHNIA), (42.0, NIEBIESKI)] {
+        let kolo = Prostokat { x: x - srednica / 2.0, y: y - srednica / 2.0, szer: srednica, wys: srednica };
+        kwadrat(kolo, srednica / 2.0, kolor, window);
+    }
+    znak(ikony::PTASZEK, x, y, 30.0, POWIERZCHNIA, window, cx);
 }
 
 // ---- drobne narzędzia

@@ -159,7 +159,7 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 
 Aktywne jest zawsze **jedno** zdjęcie, wyraźnie oznaczone. Dzięki temu przy setkach zaznaczonych zdjęć nadal można przewijać palcem z każdego miejsca.
 
-**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Aktywne zdjęcie ma białe narożniki, za które zmienia się wielkość ramki. Palec łapie je w polu 44 pikseli, a w małych ramkach pole maleje, żeby zostało miejsce na przesuwanie.
+**Ramka** ma białą linię z ciemną obwódką, więc widać ją na każdym zdjęciu. Przerywana to sama propozycja (klient jej nie ruszył, wysyłamy całe zdjęcie), ciągła to kadr klienta, z mocniejszym przyciemnieniem reszty. Aktywne zdjęcie ma białe narożniki, za które zmienia się wielkość ramki. Palec łapie je w polu o ok. 16 pikseli większym niż rysunek i do 24 pikseli poza zdjęciem. W małych ramkach pole maleje, żeby zostało miejsce na przesuwanie, a przyciski pod zdjęciem mają pierwszeństwo.
 
 **Układ zdjęć:** bez kwadratowego tła, każde zdjęcie w swoich proporcjach. Poziome i pionowe mają podobną powierzchnię, więc pionowe jest naprawdę wyższe: przy starcie poziome 4:3 ma ok. 600x450 pikseli, a pionowe ok. 450x600. Równych rzędów nie ma. Następne zdjęcie trafia w najwyższe wolne miejsce, także pod niższe zdjęcie stojące obok wyższego, a bok może się zmienić o −8% do +18%, żeby wypełnić szerokość. Zdjęcia zajmują tak 83–92% ekranu; w zwykłych rzędach z wyższymi pionowymi było to 66–84%.
 

@@ -31,9 +31,15 @@ const WAGA_WIELKOSCI: f32 = 1.0;
 const WARIANTY: usize = 12;
 /// Na tyle zdjęć naprzód szukamy takich, które razem wypełnią wolne miejsce.
 const NAPRZOD: usize = 8;
-/// Róg ramki: tyle widać i za tyle można złapać. Na kiosku 44 piksele to 1,2 cm.
+/// Narysowany róg ramki. Na kiosku 44 piksele to 1,2 cm.
 const ROG: f32 = 44.0;
-const ZAPAS_ROGU: f32 = 6.0;
+/// Palec łapie róg także tyle poza narysowanym.
+const ZAPAS_ROGU: f32 = 16.0;
+/// Taką część krótszego boku ramki może zająć jeden róg. Reszta służy do przesuwania.
+const NAJWIEKSZY_ROG: f32 = 0.38;
+/// Róg łapie też tuż obok zdjęcia, bo tam zwykle leży krawędź ramki, a palec celuje w sam
+/// jej wierzchołek. To odstęp między zdjęciami i 8 pikseli sąsiedniego.
+const ROG_POZA_ZDJECIEM: f32 = 24.0;
 
 /// Tyle zdjęć na każdy stopień wielkości ma odcinek układany osobno.
 const ODCINEK: usize = 20;
@@ -203,6 +209,13 @@ impl Siatka {
                 (i, czesc)
             })
         })
+    }
+
+    /// Róg ramki aktywnego zdjęcia `i` pod palcem. Sprawdzać przed `traf`, bo róg wystaje poza
+    /// zdjęcie. Przyciski pod zdjęciem mają pierwszeństwo.
+    pub fn rog(&self, i: usize, obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
+        let rog = uchwyt(obraz, kadr, x, y).filter(|u| matches!(u, Uchwyt::Rog { .. }));
+        rog.filter(|_| !self.przyciski(i).zawiera(x, y))
     }
 
     /// Zapamiętuje, co jest na górze ekranu.
@@ -490,11 +503,12 @@ pub fn bok_rogu(ramka: Prostokat) -> f32 {
 /// Za co łapie palec. `None`: poza zdjęciem, więc to tło.
 pub fn uchwyt(obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
     let r = ramka_na_ekranie(obraz, kadr);
-    let zasieg = bok_rogu(r) + ZAPAS_ROGU;
+    let zasieg = (bok_rogu(r) + ZAPAS_ROGU).min(r.szer.min(r.wys) * NAJWIEKSZY_ROG);
     let (prawy, dolny) = (x > r.x + r.szer / 2.0, y > r.y + r.wys / 2.0);
     let rog_x = if prawy { r.x + r.szer } else { r.x };
     let rog_y = if dolny { r.y + r.wys } else { r.y };
-    if (x - rog_x).abs() <= zasieg && (y - rog_y).abs() <= zasieg {
+    let blisko = obraz.powieksz(ROG_POZA_ZDJECIEM).zawiera(x, y);
+    if blisko && (x - rog_x).abs() <= zasieg && (y - rog_y).abs() <= zasieg {
         Some(Uchwyt::Rog { prawy, dolny })
     } else {
         obraz.zawiera(x, y).then_some(Uchwyt::Srodek)
@@ -695,5 +709,34 @@ mod testy {
         assert_eq!(u(250.0, 180.0), Some(Uchwyt::Srodek));
         assert_eq!(u(250.0, 290.0), Some(Uchwyt::Srodek));
         assert_eq!(u(250.0, 320.0), None);
+        // Tuż poza rogiem i tuż poza zdjęciem też łapie, dalej już nie.
+        assert_eq!(u(100.0 + bok + 15.0, 100.0 + bok + 12.0), Some(Uchwyt::Rog { prawy: false, dolny: false }));
+        assert_eq!(u(80.0, 80.0), Some(Uchwyt::Rog { prawy: false, dolny: false }));
+        assert_eq!(u(70.0, 110.0), None);
+        // W małej ramce rogi nie zabierają środka: zostaje ćwierć boku na przesuwanie.
+        let maly = Kadr { x: 0.0, y: 0.0, szer: 0.3, wys: 0.4 };
+        assert_eq!(uchwyt(obraz, maly, 145.0, 140.0), Some(Uchwyt::Srodek));
+        assert_eq!(uchwyt(obraz, maly, 138.0, 140.0), Some(Uchwyt::Srodek));
+    }
+
+    #[test]
+    fn rog_nie_zabiera_przyciskow_ani_calego_sasiada() {
+        let caly = Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 1.0 };
+        let s = Siatka::nowa(&mieszanka(300), SZER, WYS, 7);
+        for i in 0..s.ile() {
+            let (p, b) = (s.pole(i), s.przyciski(i));
+            let rog = |x, y| s.rog(i, p, caly, x, y);
+            for x in [b.x, b.x + b.szer - 1.0] {
+                for y in [b.y, b.y + b.wys - 1.0] {
+                    assert_eq!(rog(x, y), None, "{i}");
+                }
+            }
+            // Dokładnie w wierzchołku i po obu jego stronach.
+            for d in [-12.0, 0.0, 30.0] {
+                assert_eq!(rog(p.x + d, p.y + d), Some(Uchwyt::Rog { prawy: false, dolny: false }), "{i} {d}");
+            }
+            assert_eq!(rog(p.x - ODSTEP - 10.0, p.y), None);
+            assert_eq!(rog(p.x + p.szer / 2.0, p.y + p.wys / 2.0), None);
+        }
     }
 }

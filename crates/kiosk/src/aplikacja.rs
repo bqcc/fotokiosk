@@ -592,6 +592,9 @@ impl Kiosk {
             return Cel::Suwak;
         }
         let y = y + self.przewiniecie;
+        if let Some(cel) = self.rog_aktywnego(x, y) {
+            return cel;
+        }
         let Some((nr, czesc)) = self.siatka.traf(x, y) else { return Cel::Tlo };
         let id = self.kolejnosc[nr];
         let zaznaczone = self.wybor.pozycja(id, self.kanal()).is_some();
@@ -604,6 +607,15 @@ impl Kiosk {
                 Cel::Zdjecie { nr, aktywne: self.aktywne == Some(id), ramka }
             }
         }
+    }
+
+    /// Rogi ramki wystają poza zdjęcie, więc aktywne sprawdzamy, zanim zapytamy, co leży pod palcem.
+    fn rog_aktywnego(&self, x: f32, y: f32) -> Option<Cel> {
+        let id = self.aktywne?;
+        let nr = self.kolejnosc.iter().position(|&k| k == id)?;
+        let (obraz, (kadr, _)) = self.miejsce_obrazu(nr).zip(self.kadr(id))?;
+        let ramka = self.siatka.rog(nr, obraz, kadr, x, y)?;
+        Some(Cel::Zdjecie { nr, aktywne: true, ramka: Some(ramka) })
     }
 
     /// Zdarzenie palca. `false`: palec nie dotyczy listy i ma go obsłużyć GPUI.
