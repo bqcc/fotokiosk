@@ -5,7 +5,10 @@ use async_channel::{Receiver, Sender};
 use gpui::{App, RenderImage, Window};
 use nosniki::Plik;
 use obraz::{Blad, Podglad};
-use rdzen::wybor::ZdjecieId;
+use rdzen::{
+    kadr::Obrot,
+    wybor::{Wybor, ZdjecieId},
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -34,6 +37,7 @@ struct Zadanie {
     sciezka: PathBuf,
     poziom: Poziom,
     bok: u32,
+    obrot: Obrot,
 }
 
 pub struct Wynik {
@@ -45,8 +49,10 @@ pub struct Wynik {
 
 pub struct Wpis {
     pub obraz: Arc<RenderImage>,
-    /// Wymiary zdjęcia po obrocie.
-    pub oryginal: (u32, u32),
+    /// Wymiary zdjęcia obróconego zgodnie z zapisem aparatu, ale przed obrotem klienta.
+    oryginal: (u32, u32),
+    /// Obrót klienta, który piksele już mają.
+    obrot: Obrot,
     /// Dla jakiej wielkości pola powstał. Zero: miniatura z aparatu.
     bok: u32,
     bajty: usize,
@@ -54,8 +60,24 @@ pub struct Wpis {
 }
 
 impl Wpis {
+    /// Szerokość / wysokość przed obrotem klienta.
     pub fn proporcja(&self) -> f32 {
         self.oryginal.0 as f32 / self.oryginal.1 as f32
+    }
+
+    /// Szerokość / wysokość gotowego obrazu.
+    pub fn proporcja_obrazu(&self) -> f32 {
+        self.obrot.proporcja(self.proporcja())
+    }
+
+    /// Ekran nie umie obrócić obrazu przy rysowaniu, więc obracamy piksele. Zwraca stary obraz,
+    /// który trzeba zabrać z karty graficznej.
+    fn obroc(&mut self, obrot: Obrot) -> Option<Arc<RenderImage>> {
+        let (rozmiar, piksele) = (self.obraz.size(0), self.obraz.as_bytes(0)?.to_vec());
+        let (szer, wys) = (rozmiar.width.0 as u32, rozmiar.height.0 as u32);
+        let (szer, wys, piksele) = obraz::obroc(szer, wys, piksele, obrot.brakuje_do(self.obrot));
+        self.obrot = obrot;
+        Some(std::mem::replace(&mut self.obraz, na_ekran(szer, wys, piksele)))
     }
 }
 
@@ -155,7 +177,7 @@ impl Podglady {
         self.bajty
     }
 
-    /// Oddaje proporcję zdjęcia, jeśli podgląd ją pokazał.
+    /// Oddaje proporcję zdjęcia sprzed obrotu klienta, jeśli podgląd ją pokazał.
     pub fn przyjmij(&mut self, wynik: Wynik, window: &mut Window, cx: &mut App) -> Option<(ZdjecieId, f32)> {
         if wynik.sesja != self.sesja {
             return None;
@@ -232,17 +254,24 @@ impl Podglady {
     }
 
     /// Ustala, co przygotować: najpierw widoczne, potem zapas. Zastępuje całą poprzednią
-    /// kolejkę, więc zdjęcia, które już zjechały z ekranu, nie zajmują wątków.
-    pub fn zamow(&mut self, widok: Widok, pliki: &[Plik], window: &mut Window, cx: &mut App) {
+    /// kolejkę, więc zdjęcia, które już zjechały z ekranu, nie zajmują wątków. Gotowe podglądy
+    /// dostają przy okazji obrót, który klient przed chwilą zmienił.
+    pub fn zamow(&mut self, widok: Widok, pliki: &[Plik], wybor: &Wybor, window: &mut Window, cx: &mut App) {
         let Widok { widoczne, zapas, szybko } = widok;
         self.zegar += 1;
         let mut zadania = VecDeque::new();
         for grupa in [widoczne, zapas] {
             let (mut miniatury, mut dokladne) = (Vec::new(), Vec::new());
             for &(id, potrzebny) in grupa {
+                let obrot = wybor.obrot(id);
                 let (bok_gotowego, jest) = match self.gotowe.get_mut(&id) {
                     Some(wpis) => {
                         wpis.uzyty = self.zegar;
+                        if wpis.obrot != obrot
+                            && let Some(stary) = wpis.obroc(obrot)
+                        {
+                            cx.drop_image(stary, Some(window));
+                        }
                         (wpis.bok, true)
                     }
                     None => (0, false),
@@ -261,6 +290,7 @@ impl Podglady {
                     sciezka: plik.sciezka.clone(),
                     poziom,
                     bok: if poziom == Poziom::Miniatura { 0 } else { bok },
+                    obrot,
                 };
                 if !jest && !maly && !self.bez_miniatury.contains(&id) {
                     miniatury.push(zadanie(Poziom::Miniatura));
@@ -344,18 +374,17 @@ fn wykonaj(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Option<Wpis>, Blad>>
             dane.and_then(|dane| obraz::dokladny(dane, z.bok)).map(Some)
         }
     };
-    Some(podglad.map(|p| p.map(|p| gotowy_wpis(p, z.bok))))
+    Some(podglad.map(|p| p.map(|p| gotowy_wpis(p.obrocony(z.obrot), z))))
 }
 
-fn gotowy_wpis(p: Podglad, bok: u32) -> Wpis {
+fn gotowy_wpis(p: Podglad, z: &Zadanie) -> Wpis {
     let bajty = p.bgra.len();
+    let obraz = na_ekran(p.szer, p.wys, p.bgra);
+    Wpis { obraz, oryginal: p.oryginal, obrot: z.obrot, bok: z.bok, bajty, uzyty: 0 }
+}
+
+fn na_ekran(szer: u32, wys: u32, bgra: Vec<u8>) -> Arc<RenderImage> {
     // GPUI trzyma piksele jako BGRA, choć typ z biblioteki image nazywa się RGBA.
-    let piksele = image::RgbaImage::from_raw(p.szer, p.wys, p.bgra).expect("rozmiar bufora podglądu");
-    Wpis {
-        obraz: Arc::new(RenderImage::new(vec![image::Frame::new(piksele)])),
-        oryginal: p.oryginal,
-        bok,
-        bajty,
-        uzyty: 0,
-    }
+    let piksele = image::RgbaImage::from_raw(szer, wys, bgra).expect("rozmiar bufora podglądu");
+    Arc::new(RenderImage::new(vec![image::Frame::new(piksele)]))
 }

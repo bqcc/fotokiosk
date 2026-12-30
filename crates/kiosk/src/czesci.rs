@@ -139,6 +139,7 @@ pub struct Przycisk {
     po: Option<&'static str>,
     wysokosc: f32,
     szerokosc: Option<f32>,
+    pismo: Option<f32>,
     rozciagniety: bool,
     wylaczony: bool,
     klik: Option<Klik>,
@@ -155,6 +156,7 @@ impl Przycisk {
             po: None,
             wysokosc: if zwykly { PRZYCISK } else { GLOWNY_PRZYCISK },
             szerokosc: None,
+            pismo: None,
             rozciagniety: false,
             wylaczony: false,
             klik: None,
@@ -178,6 +180,12 @@ impl Przycisk {
 
     pub fn szerokosc(mut self, szerokosc: f32) -> Self {
         self.szerokosc = Some(szerokosc);
+        self
+    }
+
+    /// Inna wielkość napisu niż zwykle.
+    pub fn pismo(mut self, wielkosc: f32) -> Self {
+        self.pismo = Some(wielkosc);
         self
     }
 
@@ -220,11 +228,11 @@ impl RenderOnce for Przycisk {
             .gap(px(14.0))
             .h(px(self.wysokosc))
             .px(px(if bez_napisu { 0.0 } else if duzy { 36.0 } else { 28.0 }))
-            .when_some(self.szerokosc, |d, s| d.w(px(s)))
+            .when_some(self.szerokosc, |d, s| d.w(px(s)).px(px(8.0)))
             .when(self.rozciagniety, |d| d.flex_1().min_w_0().px(px(16.0)))
             .rounded(px(styl::promien_przycisku(self.wysokosc)))
             .active(move |s| s.bg(pod_palcem))
-            .text_size(px(if duzy { DUZE } else { TRESC }))
+            .text_size(px(self.pismo.unwrap_or(if duzy { DUZE } else { TRESC })))
             .font_weight(styl::WAGA_PRZYCISKU)
             .whitespace_nowrap()
             .children(self.przed.map(|i| ikona(i, 30.0, kolor)))

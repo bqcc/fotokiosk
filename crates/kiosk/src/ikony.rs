@@ -46,6 +46,15 @@ ikony! {
     /// Kolumna z boku ekranu.
     SCHOWAJ = "schowaj.svg";
     POKAZ = "pokaz.svg";
+    PELNY_EKRAN = "pelny-ekran.svg";
+    OBROT = "obrot.svg";
+    PELNY_KADR = "pelny-kadr.svg";
+    /// Kadr z powrotem taki jak na początku.
+    RESET = "reset.svg";
+    FILTR = "filtr.svg";
+    /// Kasowanie ostatniego znaku.
+    COFNIJ = "cofnij.svg";
+    SHIFT = "shift.svg";
 }
 
 pub struct Zasoby;

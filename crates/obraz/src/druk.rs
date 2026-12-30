@@ -3,7 +3,7 @@
 
 use super::*;
 use moxcms::{ColorProfile, DataColorSpace, Layout, ProfileText, TransformOptions};
-use rdzen::kadr::Kadr;
+use rdzen::kadr::{Kadrowanie, Obrot};
 use std::{
     path::PathBuf,
     sync::{Condvar, LazyLock},
@@ -30,21 +30,31 @@ pub struct Wydruk {
 /// Ostatnie zmniejszenie robi dokładniejszy filtr, więc nie widać różnicy.
 const ZAPAS: f64 = 2.0;
 
-/// `kadr`: ułamki zdjęcia po obrocie z EXIF. `None` to całe zdjęcie, kadruje laborant.
-pub fn do_druku(dane: &[u8], kadr: Option<Kadr>, odbitka: Odbitka) -> Result<Wydruk, Blad> {
-    if let Some(k) = kadr
+/// `obrot` klienta liczy się od zdjęcia obróconego zgodnie z EXIF, a kadr to ułamki
+/// zdjęcia po obu obrotach.
+pub fn do_druku(dane: &[u8], obrot: Obrot, kadr: Kadrowanie, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+    if let Kadrowanie::Wytnij(k) = kadr
         && !k.poprawny()
     {
         return Err(wada("kadr wychodzi poza zdjęcie"));
     }
-    if dane.starts_with(&[0xFF, 0xD8]) { z_jpg(dane, kadr, odbitka) } else { z_innego(dane, kadr, odbitka) }
+    let robota = Robota { obrot, kadr, odbitka };
+    if dane.starts_with(&[0xFF, 0xD8]) { z_jpg(dane, robota) } else { z_innego(dane, robota) }
 }
 
-fn z_jpg(dane: &[u8], kadr: Option<Kadr>, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+/// Czego klient chce od zdjęcia.
+#[derive(Clone, Copy)]
+struct Robota {
+    obrot: Obrot,
+    kadr: Kadrowanie,
+    odbitka: Odbitka,
+}
+
+fn z_jpg(dane: &[u8], robota: Robota) -> Result<Wydruk, Blad> {
     // Ucięty plik daje się rozpakować, tylko reszta zdjęcia jest szara.
     let icc = profil_z_jpg(dane).ok_or_else(|| wada("plik jest niepełny"))?;
     let naglowek = naglowek_jpg(&mut Cursor::new(dane))?.ok_or_else(|| wada("zły nagłówek JPG"))?;
-    let plan = Plan::nowy(naglowek.wymiary, naglowek.exif.obrot, kadr, odbitka)?;
+    let plan = Plan::nowy(naglowek.wymiary, naglowek.exif.obrot, robota)?;
     let wystarczy = |szer: u32, wys: u32| {
         plan.szer * f64::from(szer) >= ZAPAS * f64::from(plan.cel.0)
             && plan.wys * f64::from(wys) >= ZAPAS * f64::from(plan.cel.1)
@@ -62,19 +72,19 @@ fn z_jpg(dane: &[u8], kadr: Option<Kadr>, odbitka: Odbitka) -> Result<Wydruk, Bl
     } else if icc.is_empty() && naglowek.exif.adobe_rgb {
         na_srgb(&mut maly, &ColorProfile::new_adobe_rgb());
     }
-    plan.zapisz(maly, odbitka, naglowek.exif.zrobione)
+    plan.zapisz(maly, robota.odbitka.jakosc, naglowek.exif.zrobione)
 }
 
-fn z_innego(dane: &[u8], kadr: Option<Kadr>, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+fn z_innego(dane: &[u8], robota: Robota) -> Result<Wydruk, Blad> {
     let _blokada = jeden_naraz();
     let Inny { obraz, obrot, icc, exif } = inny_format(dane)?;
-    let plan = Plan::nowy((obraz.szer, obraz.wys), obrot, kadr, odbitka)?;
+    let plan = Plan::nowy((obraz.szer, obraz.wys), obrot, robota)?;
     let mut maly = plan.wytnij(obraz)?;
     if let Some(profil) = icc.and_then(|icc| profil(&icc, DataColorSpace::Rgb)) {
         na_srgb(&mut maly, &profil);
     }
     let exif = exif.map(|e| czytaj_exif(e.strip_prefix(b"Exif\0\0").unwrap_or(&e).to_vec()));
-    plan.zapisz(maly, odbitka, exif.and_then(|e| e.zrobione))
+    plan.zapisz(maly, robota.odbitka.jakosc, exif.and_then(|e| e.zrobione))
 }
 
 // ---- rozmiar i położenie
@@ -88,20 +98,27 @@ struct Plan {
     szer: f64,
     wys: f64,
     cel: (u32, u32),
+    /// Obrót z EXIF razem z obrotem klienta.
     obrot: Orientation,
+    /// Biała kartka pod całym zdjęciem, już po obrocie.
+    kartka: Option<(u32, u32)>,
 }
 
 impl Plan {
-    fn nowy(plik: (u32, u32), obrot: Orientation, kadr: Option<Kadr>, odbitka: Odbitka) -> Result<Self, Blad> {
+    fn nowy(plik: (u32, u32), exif: Orientation, robota: Robota) -> Result<Self, Blad> {
+        let obrot = obrocone_dalej(exif, robota.obrot);
         let na_bok = na_bok(obrot);
         let zamien = |(a, b): (u32, u32)| if na_bok { (b, a) } else { (a, b) };
         // Zaokrąglenia mogły wysunąć kadr o włos poza zdjęcie.
-        let (x1, y1, x2, y2) = kadr.map_or((0.0, 0.0, 1.0, 1.0), |k| {
-            let u = |v: f32| f64::from(v).clamp(0.0, 1.0);
-            (u(k.x), u(k.y), u(k.x + k.szer), u(k.y + k.wys))
-        });
+        let (x1, y1, x2, y2) = match robota.kadr {
+            Kadrowanie::Wytnij(k) => {
+                let u = |v: f32| f64::from(v).clamp(0.0, 1.0);
+                (u(k.x), u(k.y), u(k.x + k.szer), u(k.y + k.wys))
+            }
+            Kadrowanie::Cale | Kadrowanie::Pelny => (0.0, 0.0, 1.0, 1.0),
+        };
         let (szer, wys) = zamien(plik);
-        let cel = rozmiar((x2 - x1) * f64::from(szer), (y2 - y1) * f64::from(wys), kadr.is_some(), odbitka)?;
+        let (cel, kartka) = rozmiar((x2 - x1) * f64::from(szer), (y2 - y1) * f64::from(wys), robota)?;
         let (a, b) = (w_pliku(obrot, x1, y1), w_pliku(obrot, x2, y2));
         Ok(Self {
             x: a.0.min(b.0),
@@ -110,6 +127,7 @@ impl Plan {
             wys: (a.1 - b.1).abs(),
             cel: zamien(cel),
             obrot,
+            kartka,
         })
     }
 
@@ -127,10 +145,14 @@ impl Plan {
         Ok(Obraz { szer: self.cel.0, wys: self.cel.1, piksele: cel.into_vec() })
     }
 
-    fn zapisz(&self, obraz: Obraz, odbitka: Odbitka, zrobione: Option<DateTime>) -> Result<Wydruk, Blad> {
-        let Obraz { szer, wys, piksele } = obraz.obrocony(self.obrot);
+    fn zapisz(&self, obraz: Obraz, jakosc: u8, zrobione: Option<DateTime>) -> Result<Wydruk, Blad> {
+        let mut obraz = obraz.obrocony(self.obrot);
+        if let Some(kartka) = self.kartka {
+            obraz = obraz.na_kartce(kartka);
+        }
+        let Obraz { szer, wys, piksele } = obraz;
         let mut koder = Compressor::new().map_err(wada)?;
-        koder.set_quality(odbitka.jakosc.into()).map_err(wada)?;
+        koder.set_quality(jakosc.into()).map_err(wada)?;
         koder.set_subsamp(Subsamp::Sub2x2).map_err(wada)?;
         let mut jpg = koder
             .compress_to_vec(turbojpeg::Image {
@@ -150,22 +172,50 @@ impl Plan {
     }
 }
 
-/// Rozmiar pliku dla zdjęcia albo kadru `szer` x `wys`, już po obrocie.
-fn rozmiar(szer: f64, wys: f64, kadrowane: bool, odbitka: Odbitka) -> Result<(u32, u32), Blad> {
-    let (dluzszy, krotszy) = (f64::from(odbitka.dluzszy), f64::from(odbitka.krotszy));
+type Wymiary = (u32, u32);
+
+/// Rozmiar zdjęcia albo kadru `szer` x `wys` w pliku, już po obrocie, i rozmiar białej
+/// kartki, gdy zdjęcie ma być na niej całe.
+fn rozmiar(szer: f64, wys: f64, robota: Robota) -> Result<(Wymiary, Option<Wymiary>), Blad> {
+    let (dluzszy, krotszy) = (f64::from(robota.odbitka.dluzszy), f64::from(robota.odbitka.krotszy));
     let (os, ow) = if szer >= wys { (dluzszy, krotszy) } else { (krotszy, dluzszy) };
     let calkowite = |s: f64, w: f64| (s.round().max(1.0) as u32, w.round().max(1.0) as u32);
-    if kadrowane {
-        if (szer / wys / (os / ow) - 1.0).abs() > 0.02 {
-            return Err(wada("kadr ma inne proporcje niż odbitka"));
+    match robota.kadr {
+        Kadrowanie::Wytnij(_) => {
+            if (szer / wys / (os / ow) - 1.0).abs() > 0.02 {
+                return Err(wada("kadr ma inne proporcje niż odbitka"));
+            }
+            // Małego kadru nie powiększamy, zrobi to maszyna.
+            Ok((if szer >= os && wys >= ow { calkowite(os, ow) } else { calkowite(szer, wys) }, None))
         }
-        // Małego kadru nie powiększamy, zrobi to maszyna.
-        return Ok(if szer >= os && wys >= ow { calkowite(os, ow) } else { calkowite(szer, wys) });
+        Kadrowanie::Cale => {
+            // Całe zdjęcie ma zakryć odbitkę, żeby po kadrowaniu przez laboranta zostało pełne
+            // 320 dpi. Bardzo długą panoramę ograniczamy do dwóch długości odbitki.
+            let skala = (os / szer).max(ow / wys).min(1.0).min(2.0 * dluzszy / szer.max(wys));
+            Ok((calkowite(szer * skala, wys * skala), None))
+        }
+        Kadrowanie::Pelny => {
+            let skala = (os / szer).min(ow / wys);
+            // Małego zdjęcia nie powiększamy. Mniejsza jest wtedy kartka, a paski takie same.
+            let (zdjecie, kartka) = if skala <= 1.0 { (skala, 1.0) } else { (1.0, 1.0 / skala) };
+            Ok((calkowite(szer * zdjecie, wys * zdjecie), Some(calkowite(os * kartka, ow * kartka))))
+        }
     }
-    // Całe zdjęcie ma zakryć odbitkę, żeby po kadrowaniu przez laboranta zostało pełne 320 dpi.
-    // Bardzo długą panoramę ograniczamy do dwóch długości odbitki.
-    let skala = (os / szer).max(ow / wys).min(1.0).min(2.0 * dluzszy / szer.max(wys));
-    Ok(calkowite(szer * skala, wys * skala))
+}
+
+/// Obrót z pliku, a po nim obrót klienta.
+fn obrocone_dalej(exif: Orientation, klient: Obrot) -> Orientation {
+    use Orientation::*;
+    (0..klient.cwiartki()).fold(exif, |obrot, _| match obrot {
+        NoTransforms => Rotate90,
+        Rotate90 => Rotate180,
+        Rotate180 => Rotate270,
+        Rotate270 => NoTransforms,
+        FlipHorizontal => Rotate270FlipH,
+        Rotate270FlipH => FlipVertical,
+        FlipVertical => Rotate90FlipH,
+        Rotate90FlipH => FlipHorizontal,
+    })
 }
 
 /// Punkt widoczny na ekranie -> ten sam punkt w pliku. Ułamki, jak w [`Obraz::obrocony`].
@@ -285,15 +335,27 @@ impl Drop for Pamiec {
 #[cfg(test)]
 mod testy {
     use super::{super::testy::*, *};
+    use rdzen::kadr::Kadr;
+    use Kadrowanie::{Cale, Pelny};
 
     const O10X15: Odbitka = Odbitka { dluzszy: 1915, krotszy: 1260, jakosc: 90 };
 
-    fn cale(x: f32, y: f32, szer: f32, wys: f32) -> Option<Kadr> {
-        Some(Kadr { x, y, szer, wys })
+    const PROSTO: Orientation = Orientation::NoTransforms;
+
+    fn wytnij(x: f32, y: f32, szer: f32, wys: f32) -> Kadrowanie {
+        Kadrowanie::Wytnij(Kadr { x, y, szer, wys })
     }
 
-    fn rozmiar(szer: u32, wys: u32, kadr: Option<Kadr>, o: Odbitka) -> (u32, u32) {
-        Plan::nowy((szer, wys), Orientation::NoTransforms, kadr, o).unwrap().cel
+    fn do_druku(dane: &[u8], kadr: Kadrowanie, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+        super::do_druku(dane, Obrot::default(), kadr, odbitka)
+    }
+
+    fn plan(szer: u32, wys: u32, kadr: Kadrowanie, odbitka: Odbitka) -> Plan {
+        Plan::nowy((szer, wys), PROSTO, Robota { obrot: Obrot::default(), kadr, odbitka }).unwrap()
+    }
+
+    fn rozmiar(szer: u32, wys: u32, kadr: Kadrowanie, o: Odbitka) -> (u32, u32) {
+        plan(szer, wys, kadr, o).cel
     }
 
     fn srodek(w: &Wydruk) -> [u8; 3] {
@@ -315,20 +377,20 @@ mod testy {
     #[test]
     fn rozmiary_jak_w_wydrukowanym_zleceniu() {
         // A i C ze zlecenia 654 bez kadru, B z kadrem od górnej krawędzi.
-        assert_eq!(rozmiar(4000, 3000, None, O10X15), (1915, 1436));
-        assert_eq!(rozmiar(3000, 4000, None, O10X15), (1436, 1915));
-        assert_eq!(rozmiar(4000, 3000, cale(0.0, 0.0, 1.0, 2632.0 / 3000.0), O10X15), (1915, 1260));
+        assert_eq!(rozmiar(4000, 3000, Cale, O10X15), (1915, 1436));
+        assert_eq!(rozmiar(3000, 4000, Cale, O10X15), (1436, 1915));
+        assert_eq!(rozmiar(4000, 3000, wytnij(0.0, 0.0, 1.0, 2632.0 / 3000.0), O10X15), (1915, 1260));
         // Małego zdjęcia nie powiększamy, długiej panoramy nie wysyłamy w całej wielkości.
-        assert_eq!(rozmiar(640, 480, None, O10X15), (640, 480));
-        assert_eq!(rozmiar(640, 480, cale(0.0, 0.0, 1.0, 640.0 / 1.52 / 480.0), O10X15), (640, 421));
-        assert_eq!(rozmiar(1, 1, None, O10X15), (1, 1));
-        assert_eq!(rozmiar(12000, 1500, None, O10X15), (3830, 479));
+        assert_eq!(rozmiar(640, 480, Cale, O10X15), (640, 480));
+        assert_eq!(rozmiar(640, 480, wytnij(0.0, 0.0, 1.0, 640.0 / 1.52 / 480.0), O10X15), (640, 421));
+        assert_eq!(rozmiar(1, 1, Cale, O10X15), (1, 1));
+        assert_eq!(rozmiar(12000, 1500, Cale, O10X15), (3830, 479));
     }
 
     #[test]
     fn naglowek_jak_w_plikach_spc() {
         let dane = jpg(3000, 2250, PixelFormat::RGB, &[120, 90, 60]);
-        let w = do_druku(&z_exif(&dane, 6, &dane[..2000]), None, O10X15).unwrap();
+        let w = do_druku(&z_exif(&dane, 6, &dane[..2000]), Cale, O10X15).unwrap();
         assert_eq!((w.szer, w.wys), (1436, 1915));
         assert_eq!(w.jpg[..20], *b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\x01\0\0\0\0\0\0");
         let (mut p, mut segmenty) = (2, Vec::new());
@@ -374,13 +436,13 @@ mod testy {
                 format: PixelFormat::RGB,
             };
             let plik = z_exif(&turbojpeg::compress(obraz, 95, Subsamp::None).unwrap(), exif, &[]);
-            let w = do_druku(&plik, None, O10X15).unwrap();
+            let w = do_druku(&plik, Cale, O10X15).unwrap();
             assert_eq!((w.szer, w.wys), (1200, 800), "exif {exif}");
             for (i, kolor) in CWIARTKI.into_iter().enumerate() {
                 let (x, y) = ((i % 2) as f32 * 0.5, (i / 2) as f32 * 0.5);
                 assert!(blisko(punkt(&w, x + 0.25, y + 0.25), kolor, 6), "exif {exif}, ćwiartka {i}");
                 // Kadr leży cały w jednej ćwiartce, więc jego rogi mają jeden kolor.
-                let kadr = cale(x + 0.1, y + 0.1, 191.5 / 1200.0, 126.0 / 800.0);
+                let kadr = wytnij(x + 0.1, y + 0.1, 191.5 / 1200.0, 126.0 / 800.0);
                 let k = do_druku(&plik, kadr, O10X15).unwrap();
                 assert!(k.szer > k.wys);
                 for rog in [(0.02, 0.02), (0.98, 0.98)] {
@@ -393,12 +455,75 @@ mod testy {
     #[test]
     fn duze_zdjecie_w_pomniejszeniu_wyglada_tak_samo() {
         // Wystarczy połowa: 8000 / 2 to więcej niż dwa razy 1915.
-        let plan = Plan::nowy((8000, 6000), Orientation::NoTransforms, None, O10X15).unwrap();
+        let plan = plan(8000, 6000, Cale, O10X15);
         let wystarczy = |s: u32, _| f64::from(s) >= ZAPAS * f64::from(plan.cel.0);
         assert_eq!(skala_jpg((8000, 6000), wystarczy), ScalingFactor::new(1, 2));
-        let w = do_druku(&jpg(8000, 6000, PixelFormat::RGB, &[200, 100, 50]), None, O10X15).unwrap();
+        let w = do_druku(&jpg(8000, 6000, PixelFormat::RGB, &[200, 100, 50]), Cale, O10X15).unwrap();
         assert_eq!((w.szer, w.wys), (1915, 1436));
         assert!(blisko(srodek(&w), [200, 100, 50], 3));
+    }
+
+    #[test]
+    fn obrot_klienta_doklada_sie_do_exif_tak_jak_w_bibliotece_image() {
+        let wzor = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 50, y as u8 * 90, 7, 255]));
+        for (exif, cwiartki) in (1..=8).flat_map(|e| (0..4).map(move |c| (e, c))) {
+            let exif = Orientation::from_exif(exif).unwrap();
+            let klient = Obrot::nowy(cwiartki).unwrap();
+            let mut ma: image::DynamicImage = wzor.clone().into();
+            ma.apply_orientation(exif);
+            for _ in 0..cwiartki {
+                ma = ma.rotate90();
+            }
+            let jest = Obraz { szer: 3, wys: 2, piksele: wzor.as_raw().clone() }.obrocony(obrocone_dalej(exif, klient));
+            assert_eq!((jest.szer, jest.wys), (ma.width(), ma.height()), "{exif:?} i {klient:?}");
+            assert_eq!(jest.piksele, ma.into_rgba8().into_raw(), "{exif:?} i {klient:?}");
+            // Podgląd na ekranie obraca się tak samo jak plik do druku.
+            let p = Obraz { szer: 3, wys: 2, piksele: wzor.as_raw().clone() }.gotowy(exif, (3, 2)).obrocony(klient);
+            assert_eq!((p.szer, p.wys, p.bgra), (jest.szer, jest.wys, jest.piksele));
+        }
+    }
+
+    #[test]
+    fn kadr_i_obrot_klienta_razem() {
+        // Lewa połowa zdjęcia jest czerwona, prawa niebieska.
+        let zdjecie = image::RgbImage::from_fn(1200, 800, |x, _| {
+            image::Rgb(if x < 600 { [200, 30, 30] } else { [30, 30, 200] })
+        });
+        let mut dane = Cursor::new(Vec::new());
+        zdjecie.write_to(&mut dane, image::ImageFormat::Png).unwrap();
+        let raz = Obrot::default().w_prawo();
+        let w = super::do_druku(dane.get_ref(), raz, Cale, O10X15).unwrap();
+        assert_eq!((w.szer, w.wys), (800, 1200));
+        assert!(blisko(punkt(&w, 0.5, 0.2), [200, 30, 30], 6) && blisko(punkt(&w, 0.5, 0.8), [30, 30, 200], 6));
+        // Pozioma ramka na dole pionowego teraz zdjęcia.
+        let dol = Kadr { x: 0.0, y: 0.55, szer: 1.0, wys: 800.0 * 1260.0 / 1915.0 / 1200.0 };
+        let w = super::do_druku(dane.get_ref(), raz, Kadrowanie::Wytnij(dol), O10X15).unwrap();
+        assert_eq!((w.szer, w.wys), (800, 526));
+        assert!([(0.02, 0.02), (0.98, 0.98)].iter().all(|r| blisko(punkt(&w, r.0, r.1), [30, 30, 200], 6)));
+    }
+
+    #[test]
+    fn pelny_kadr_ma_biale_paski_i_dokladny_rozmiar_odbitki() {
+        // 4:3 na 10x15: paski po bokach, zdjęcie na całą wysokość.
+        let p = plan(4000, 3000, Pelny, O10X15);
+        assert_eq!((p.cel, p.kartka), ((1680, 1260), Some((1915, 1260))));
+        // Panorama: paski u góry i u dołu. Małe zdjęcie zostaje małe, zmniejsza się kartka.
+        assert_eq!(plan(12000, 1500, Pelny, O10X15).cel, (1915, 239));
+        let p = plan(640, 480, Pelny, O10X15);
+        assert_eq!((p.cel, p.kartka), ((640, 480), Some((730, 480))));
+
+        let dane = jpg(3000, 2250, PixelFormat::RGB, &[120, 90, 60]);
+        for (obrot, exif, wymiary) in [(0, 1, (1915, 1260)), (1, 1, (1260, 1915)), (1, 6, (1915, 1260))] {
+            let obrot = Obrot::nowy(obrot).unwrap();
+            let w = super::do_druku(&z_exif(&dane, exif, &[]), obrot, Pelny, O10X15).unwrap();
+            assert_eq!((w.szer, w.wys), wymiary);
+            let na_dlugosci = |u: f32| if w.szer > w.wys { punkt(&w, u, 0.5) } else { punkt(&w, 0.5, u) };
+            for (u, ma) in [(0.0, [255; 3]), (0.055, [255; 3]), (0.07, [120, 90, 60]), (0.93, [120, 90, 60]), (0.945, [255; 3]), (1.0, [255; 3])] {
+                assert!(blisko(na_dlugosci(u), ma, 4), "{u}: {:?}", na_dlugosci(u));
+            }
+            let na_szerokosci = |u: f32| if w.szer > w.wys { punkt(&w, 0.5, u) } else { punkt(&w, u, 0.5) };
+            assert!([0.0, 1.0].iter().all(|&u| blisko(na_szerokosci(u), [120, 90, 60], 4)));
+        }
     }
 
     // ---- kolory
@@ -452,7 +577,7 @@ mod testy {
         let srgb = srgb.encode().unwrap();
         for k in PROBKI {
             let sprawdz = |icc: &[u8], ma: [u8; 3], co: &str| {
-                let jest = srodek(&do_druku(&z_profilem(k, icc), None, O10X15).unwrap());
+                let jest = srodek(&do_druku(&z_profilem(k, icc), Cale, O10X15).unwrap());
                 assert!(blisko(jest, ma, 4), "{co} {k:?}: jest {jest:?}, ma być {ma:?}");
             };
             sprawdz(&p3, wzor(k, None, Z_P3), "Display P3");
@@ -489,11 +614,11 @@ mod testy {
             w
         };
         for k in PROBKI {
-            let r03 = do_druku(&plik(k, exif(b"R03\0", b"2019:07:08 09:10:11\0")), None, O10X15).unwrap();
+            let r03 = do_druku(&plik(k, exif(b"R03\0", b"2019:07:08 09:10:11\0")), Cale, O10X15).unwrap();
             let ma = wzor(k, Some(2.19921875), Z_ADOBE);
             assert!(blisko(srodek(&r03), ma, 4), "{k:?}: {:?}, ma być {ma:?}", srodek(&r03));
             assert_eq!(r03.zrobione.unwrap().to_string(), "2019-07-08T09:10:11");
-            let r98 = do_druku(&plik(k, exif(b"R98\0", b"0000:00:00 00:00:00\0")), None, O10X15).unwrap();
+            let r98 = do_druku(&plik(k, exif(b"R98\0", b"0000:00:00 00:00:00\0")), Cale, O10X15).unwrap();
             assert!(blisko(srodek(&r98), k, 4));
             assert_eq!(r98.zrobione, None);
         }
@@ -503,7 +628,7 @@ mod testy {
     fn cmyk_i_szarosci() {
         // Zapis odwrócony: 255 to brak farby.
         let cmyk = |farby: [u8; 4]| {
-            srodek(&do_druku(&jpg(300, 200, PixelFormat::CMYK, &farby.map(|f| 255 - f)), None, O10X15).unwrap())
+            srodek(&do_druku(&jpg(300, 200, PixelFormat::CMYK, &farby.map(|f| 255 - f)), Cale, O10X15).unwrap())
         };
         let [r, g, b] = cmyk([0, 255, 255, 0]);
         assert!(r > 180 && g < 90 && b < 90, "czerwony {r} {g} {b}");
@@ -512,7 +637,7 @@ mod testy {
 
         let szare = turbojpeg::Image { pixels: &[100; 300 * 200][..], width: 300, pitch: 300, height: 200, format: PixelFormat::GRAY };
         let szare = turbojpeg::compress(szare, 90, Subsamp::Gray).unwrap();
-        assert!(blisko(srodek(&do_druku(&szare, None, O10X15).unwrap()), [100; 3], 3));
+        assert!(blisko(srodek(&do_druku(&szare, Cale, O10X15).unwrap()), [100; 3], 3));
     }
 
     #[test]
@@ -520,7 +645,7 @@ mod testy {
         let png = |o: image::DynamicImage| {
             let mut dane = Cursor::new(Vec::new());
             o.write_to(&mut dane, image::ImageFormat::Png).unwrap();
-            srodek(&do_druku(dane.get_ref(), None, O10X15).unwrap())
+            srodek(&do_druku(dane.get_ref(), Cale, O10X15).unwrap())
         };
         let kolor = |k| image::RgbaImage::from_pixel(160, 104, image::Rgba(k));
         assert!(blisko(png(kolor([255, 0, 0, 0]).into()), [255; 3], 3));
@@ -542,14 +667,14 @@ mod testy {
             ("tekst", b"to nie jest zdjecie"),
             ("zera", &[0; 10_000]),
         ] {
-            assert!(matches!(do_druku(dane, None, O10X15), Err(Blad::Obraz(_))), "{co}");
+            assert!(matches!(do_druku(dane, Cale, O10X15), Err(Blad::Obraz(_))), "{co}");
         }
         // Telefony dopisują czasem film za końcem zdjęcia.
         let z_filmem = [&dobry[..], &[0; 5000]].concat();
-        assert!(do_druku(&z_filmem, None, O10X15).is_ok());
+        assert!(do_druku(&z_filmem, Cale, O10X15).is_ok());
 
         for (x, y, szer, wys) in [(0.5, 0.0, 0.6, 1.0), (0.0, 0.0, 0.0, 1.0), (f32::NAN, 0.0, 1.0, 1.0), (0.0, 0.0, 0.5, 1.0)] {
-            assert!(do_druku(&dobry, cale(x, y, szer, wys), O10X15).is_err(), "{x} {y} {szer} {wys}");
+            assert!(do_druku(&dobry, wytnij(x, y, szer, wys), O10X15).is_err(), "{x} {y} {szer} {wys}");
         }
     }
 

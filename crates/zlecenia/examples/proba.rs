@@ -2,7 +2,14 @@
 //! Użycie: `proba <folder danych> <folder ze zdjęciami A, B i C> <ile zdjęć w dużym zleceniu>`
 
 use obraz::Odbitka;
-use rdzen::{kadr::Kadr, produkty};
+use rdzen::{
+    kadr::{
+        Kadr,
+        Kadrowanie::{self, Cale, Pelny, Wytnij},
+        Obrot,
+    },
+    produkty,
+};
 use std::{
     error::Error,
     fs,
@@ -26,7 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::copy(zdjecia.join(nazwa), &cel).map(|_| cel)
     };
     let (a, b, c) = (plik("A-tylko-wybierz.jpg")?, plik("B-przesun-ramke.jpg")?, plik("C-pionowe-tylko-wybierz.jpg")?);
-    let pozycja = |plik: &Path, kanal: u16, sztuki, kadr| -> Result<Pozycja, Box<dyn Error>> {
+    let pozycja = |plik: &Path, kanal: u16, sztuki, kadr: Kadrowanie| -> Result<Pozycja, Box<dyn Error>> {
         let m = fs::metadata(plik)?;
         let p = produkty.iter().find(|p| p.kanal == kanal).ok_or(format!("nie ma kanału {kanal}"))?;
         let (dluzszy, krotszy) = p.piksele();
@@ -38,21 +45,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             tiraz: p.tiraz,
             odbitka: Odbitka { dluzszy, krotszy, jakosc: p.jakosc_jpg },
             sztuki,
+            obrot: Obrot::default(),
             kadr,
         })
     };
     // Tak samo kadrowane było zdjęcie B w wydrukowanym zleceniu 654.
-    let kadr = Some(Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 2632.0 / 3000.0 });
+    let kadr = Wytnij(Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 2632.0 / 3000.0 });
     let duze = (0..ile).map(|i| {
         // Osobne pliki dla programu, a na dysku jedno zdjęcie.
         let cel = nosnik.join(format!("duże {i}.jpg"));
         fs::hard_link([&a, &b, &c][i % 3], &cel)?;
-        pozycja(&cel, [203, 204][i % 2], 1 + (i as u32 % 3), None)
+        pozycja(&cel, [203, 204][i % 2], 1 + (i as u32 % 3), Cale)
     });
     let zlecenia = [
-        vec![pozycja(&a, 203, 1, None)?, pozycja(&b, 203, 2, kadr)?, pozycja(&c, 203, 1, None)?],
+        vec![pozycja(&a, 203, 1, Cale)?, pozycja(&b, 203, 2, kadr)?, pozycja(&c, 203, 1, Cale)?],
+        // Obrócone i z białymi paskami.
+        vec![
+            Pozycja { obrot: Obrot::default().w_prawo(), ..pozycja(&a, 203, 1, Cale)? },
+            pozycja(&b, 203, 1, Pelny)?,
+            Pozycja { obrot: Obrot::default().w_prawo(), ..pozycja(&c, 203, 1, Pelny)? },
+        ],
         // Każdy sprzedawany kanał raz, także 080 z zerem z przodu.
-        produkty.iter().map(|p| pozycja(&a, p.kanal, 999, None)).collect::<Result<_, _>>()?,
+        produkty.iter().map(|p| pozycja(&a, p.kanal, 999, Cale)).collect::<Result<_, _>>()?,
         duze.collect::<Result<Vec<_>, _>>()?,
     ];
 

@@ -116,7 +116,7 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | kopie wybranych zdjęć (`Kopie`) | 24 h po wysłaniu, potem kasowane |
 | `Archiwum` | 14 dni, jak w SPC |
 | podglądy | tylko w pamięci, znikają po kliencie |
-| odłożone zlecenia (`odlozone`): nazwy plików, sztuki i kadry, bez zdjęć | 24 h od odłożenia, potem kasowane |
+| odłożone zlecenia (`odlozone`): nazwy plików, sztuki, obroty i kadry, bez zdjęć | 24 h od odłożenia, potem kasowane |
 
 ## 5. Droga klienta
 
@@ -125,15 +125,15 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | 1 | Start | „Podłącz telefon, pendrive lub kartę”. Przyciski: „Wybierz nośnik ręcznie”, „Popraw wysłane zlecenie” |
 | 2 | Format i papier | Od 1 do 3 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
-| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr, obrót, powiększenie, pełny kadr z białymi paskami |
+| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr i pełny kadr z białymi paskami. Później także obrót i powiększenie |
 | 5 | Przegląd | Tylko wybrane zdjęcia, z podziałem na formaty. Można poprawić i usunąć |
 | 6 | Podsumowanie | Cena, liczba sztuk, ostrzeżenia o małej rozdzielczości, „Wyślij” |
 | 7 | Gotowe | Numer zlecenia, „Możesz odłączyć nośnik” |
 
 - **Cofnięcie i przejście dalej** pokazują okno z pytaniem i krótkim podsumowaniem.
 - **Tryb Łatwy** to przełącznik widoczny zawsze w tym samym miejscu. Zmienia rozmiar przycisków i napisów, ukrywa kadrowanie i szczegóły, pokazuje duży znacznik na całym zdjęciu. Wybór i wcześniejsze kadry zostają.
-- **Kolejność i foldery:** wszystkie zdjęcia wg dat (z zakresem od–do) albo przeglądanie folderów, a dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
-- **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Pod zdjęciem widać np. „10x15 mat: 2, 13x18 błysk: 1”.
+- **Kolejność i foldery:** wszystkie zdjęcia wg daty (od najnowszych albo najstarszych, z zakresem od–do, w grupach miesięcznych) albo przeglądanie folderów, a dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
+- **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Nad zdjęciem widać w chmurkach zamówienie w pozostałych formatach, np. „10x15 - 2”.
 - **Klient nie podaje danych osobowych.** W polu nazwiska program wpisuje „Kiosk” i numer zlecenia. Własny tekst w tym polu przeszedł w zleceniu 655.
 
 ### Lista formatów
@@ -165,8 +165,10 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 | Lista stoi, ruch zaczęty na aktywnym zdjęciu | przesuwa ramkę; za róg zmienia jej wielkość |
 | Stuknięcie w niezaznaczone zdjęcie | zaznacza 1 sztukę, pokazuje ramkę, zdjęcie staje się aktywne |
 | Stuknięcie w zaznaczone | uaktywnia je. Nigdy nie kasuje wyboru ani kadru |
+| Stuknięcie w aktywne | chowa narzędzia i uchwyty ramki, zostaje liczba sztuk |
 | Przytrzymanie ok. 0,35 s na zaznaczonym zdjęciu, potem ruch | uaktywnia je i od razu przesuwa ramkę |
-| Przyciski − i + pod zdjęciem | liczba sztuk, zero usuwa zaznaczenie |
+| Przyciski − i + pod aktywnym zdjęciem | liczba sztuk, zero usuwa zaznaczenie. Stuknięcie w liczbę otwiera klawiaturę z cyframi |
+| „Pełny ekran”, „Obróć”, „Pełny kadr”, „Reset” | duże zdjęcie do dokładnego kadrowania, obrót o 90° w prawo, całe zdjęcie z białymi paskami, kadr znowu na środku |
 | Szczypanie dwoma palcami | wielkość podglądów. To samo robią przyciski |
 
 Aktywne jest zawsze **jedno** zdjęcie, wyraźnie oznaczone. Dzięki temu przy setkach zaznaczonych zdjęć nadal można przewijać palcem z każdego miejsca.
@@ -179,7 +181,7 @@ Wyjątki od równej wielkości: panorama nie jest szersza od ekranu, a zdjęcie 
 
 Wielkość ma 7 stopni, od jednego zdjęcia na cały ekran do 7 poziomych obok siebie, na starcie 3 poziome albo 4 pionowe. Po zmianie wielkości na ekranie zostaje zdjęcie spod palców albo aktywne.
 
-**Kadr** zapisuję jako ułamki zdjęcia po obrocie, tak jak moduł C#. Każdy format tego samego zdjęcia ma własny kadr i własną liczbę sztuk. Oryginał na nośniku otwieram wyłącznie do odczytu.
+**Kadr** zapisuję jako ułamki zdjęcia po obrocie, tak jak moduł C#. Każdy format tego samego zdjęcia ma własny kadr i własną liczbę sztuk, a obrót jest wspólny. Oryginał na nośniku otwieram wyłącznie do odczytu.
 
 ## 7. Szybkość przy tysiącach zdjęć
 
@@ -303,7 +305,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Zostało: obejrzenie wyglądu na kiosku, sprawdzenie wielkości 1:1 linijką, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** | Przegląd wybranych. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
-| **5. Szczegóły zdjęcia** | Cały ekran, obrót, powiększenie, pełny kadr z białymi paskami | Kilka osób spoza zakładu kadruje bez pomocy |
+| **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obrót na liście, pełny kadr z białymi paskami. Zostało: obrót i powiększenie na pełnym ekranie | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** | Android z podziałem, iPhone, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
 | **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
@@ -343,6 +345,11 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Odstęp między zdjęciami | Większy, bo osoby starsze mogą mieć problem |
 | Wybór formatu | Przejrzysta lista bez prostokątów. Druga zakładka: podgląd rzeczywisty 1:1, z wyborem papieru |
 | Foldery | Jak w Eksploratorze Windows albo na Macu, ze ścieżką u góry |
+| Narzędzia pod zdjęciem | Tylko pod aktywnym: liczba sztuk, pełny ekran, obrót, pełny kadr, reset. Mogą przykrywać sąsiednie zdjęcia. Po odkliknięciu zostaje sama duża liczba |
+| Inne formaty tego samego zdjęcia | Chmurki nad zdjęciem, np. „9x13 - 1” |
+| Kolejność wg daty | Grupy miesięczne, sortowanie w obie strony, zakres dat w okienku pod „Filtruj” |
+| Klawiatura ekranowa | Własna, w dwóch układach: same cyfry i QWERTY |
+| Cienie | Nagłówek, stopka, kolumna i lekki pod każdym zdjęciem, jeśli nie spowalnia przewijania |
 | Inny nośnik w trakcie zlecenia | Pytanie „Zacząć nowe zlecenie?”, a stare czeka 24 godziny |
 | Wygląd | Nowoczesny, prosty i czytelny dla osób starszych. Kolejne ekrany budujemy z tych samych części |
 

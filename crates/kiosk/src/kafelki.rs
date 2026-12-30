@@ -2,7 +2,13 @@
 //! `rdzen::siatka`, więc nie ma po co budować z niego drzewa elementów i układać go drugi raz.
 //! W każdej klatce przewijania to najwięcej pracy, a kiosk ma słaby procesor.
 
-use crate::{aplikacja::Kiosk, ekrany::zdjec, ikony, motyw::*, styl};
+use crate::{
+    aplikacja::{Kiosk, Miejsce},
+    ekrany::zdjec,
+    ikony,
+    motyw::*,
+    styl,
+};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PaintQuad, Pixels, RenderImage, Rgba, ShapedLine,
     SharedString, TextAlign, TextRun, TransformationMatrix, Window, canvas, fill, font, point, prelude::*, px, quad, rgb, rgba, size, transparent_black,
@@ -10,18 +16,24 @@ use gpui::{
 use rdzen::{
     Prostokat,
     gesty::Cel,
-    kadr::Kadr,
-    siatka::{bok_rogu, ramka_na_ekranie},
+    kadr::{Kadr, Kadrowanie},
+    siatka::{Narzedzie, Panel, bok_rogu, ramka_na_ekranie},
     wybor::ZdjecieId,
 };
 use std::{collections::HashSet, sync::Arc};
 
-const OBRYS_PASKA: f32 = 2.0;
 /// O tyle karta zaznaczonego zdjęcia wystaje poza nie. Dwie sąsiednie nie mogą się zetknąć,
 /// więc musi być mniejszy niż połowa `ODSTEP` z `siatka.rs`.
 const ZAPAS_KARTY: f32 = 6.0;
-/// Węższy pasek ma miejsce tylko na krótkie napisy.
-const SZEROKI_PASEK: f32 = 230.0;
+/// Węższy podpis obok liczby sztuk byłby nieczytelny, więc go nie ma.
+const NAJWEZSZY_PODPIS: f32 = 150.0;
+/// Ptaszek zaznaczonego zdjęcia: średnica z białą obwódką i to, o ile jego środek leży w głąb
+/// zdjęcia. Reszta wystaje na tło, ale nie dosięga sąsiedniego zdjęcia.
+const PTASZEK: f32 = 64.0;
+const PTASZEK_W_GLAB: f32 = 10.0;
+/// Chmurka z zamówieniem w innym formacie: wysokość i to, ile z niej wystaje nad zdjęcie.
+const CHMURKA: f32 = 40.0;
+const CHMURKA_NAD: f32 = 26.0;
 const KRESKA: f32 = 14.0;
 const PRZERWA: f32 = 10.0;
 
@@ -29,9 +41,16 @@ const PRZERWA: f32 = 10.0;
 pub const OKLADKA: f32 = 132.0;
 
 enum Zdjecie {
-    Jest { obraz: Arc<RenderImage>, miejsce: Prostokat, ramka: Option<Ramka> },
+    Jest(Obrazek),
     Wczytuje,
     Uszkodzone,
+}
+
+/// Zdjęcie z ramką kadru albo z białymi paskami.
+struct Obrazek {
+    obraz: Arc<RenderImage>,
+    miejsce: Miejsce,
+    ramka: Option<Ramka>,
 }
 
 struct Ramka {
@@ -44,23 +63,36 @@ struct Ramka {
 
 struct Zaznaczenie {
     sztuki: u32,
-    /// Sztuki tego samego zdjęcia w pozostałych formatach.
-    inne: Option<SharedString>,
+    /// Ma pod sobą narzędzia zamiast samej liczby sztuk.
     aktywne: bool,
-    /// Przycisk pod palcem: −1 albo 1.
-    wcisniety: Option<i32>,
 }
 
 /// Wszystko, czego trzeba do narysowania jednego zdjęcia, we współrzędnych całej listy.
 struct Kafelek {
     pole: Prostokat,
     pasek: Prostokat,
-    przyciski: Prostokat,
+    sztuki: Prostokat,
     zdjecie: Zdjecie,
     zaznaczenie: Option<Zaznaczenie>,
-    podpis: SharedString,
-    /// Podpis mówi o zamówieniu w innym formacie, a nie o dacie.
-    zamowione_gdzie_indziej: bool,
+    podpis: Podpis,
+    /// Ile sztuk tego zdjęcia klient zamówił w pozostałych formatach.
+    chmurki: Vec<SharedString>,
+}
+
+/// Data i nazwa pliku. W folderach sama nazwa.
+pub struct Podpis {
+    pub data: Option<SharedString>,
+    pub nazwa: SharedString,
+}
+
+/// Przyciski pod aktywnym zdjęciem.
+struct Narzedzia {
+    panel: Panel,
+    sztuki: u32,
+    pelny: bool,
+    /// Klient coś zmienił, więc jest co cofać.
+    zmienione: bool,
+    wcisniete: Option<Narzedzie>,
 }
 
 /// Folder nad zdjęciami: rysunek, nazwa i ile zdjęć jest w środku.
@@ -99,6 +131,9 @@ impl Kiosk {
             .map(|i| self.kafelek(i))
             .collect();
         let teczki = self.teczki(gora, wysokosc);
+        let grupa = |(nr, pole): (usize, Prostokat)| (pole, self.grupy[nr].nazwa.clone(), self.grupy[nr].zdjecia.clone());
+        let grupy: Vec<_> = self.siatka.nazwy_grup(gora, wysokosc).map(grupa).collect();
+        let narzedzia = self.narzedzia(gora, wysokosc);
         let przewiniecie = self.przewiniecie;
         let pole = self.pole_listy.clone();
         canvas(
@@ -107,11 +142,22 @@ impl Kiosk {
                 let miejsce = pole.get().origin;
                 let (x, y) = (f32::from(miejsce.x), f32::from(miejsce.y));
                 let ekran = Ekran { x, y: y - przewiniecie, skala: window.scale_factor() };
-                // Aktywne na końcu, żeby sąsiednie zdjęcia nie przykryły jego karty i uchwytów.
                 teczki.iter().for_each(|t| t.rysuj(ekran, window, cx));
+                for (pole, nazwa, zdjecia) in &grupy {
+                    nazwa_grupy(ekran.na(*pole), nazwa.clone(), zdjecia.clone(), window, cx);
+                }
+                // Ptaszki i chmurki wystają poza swoje zdjęcia, więc sąsiednie nie mogą ich
+                // przykryć. Aktywne na końcu, bo wystaje z niego najwięcej.
                 let aktywny = |k: &&Kafelek| k.zaznaczenie.as_ref().is_some_and(|z| z.aktywne);
                 kafelki.iter().filter(|k| !aktywny(k)).for_each(|k| k.rysuj(ekran, window, cx));
-                kafelki.iter().filter(aktywny).for_each(|k| k.rysuj(ekran, window, cx));
+                kafelki.iter().filter(|k| !aktywny(k)).for_each(|k| k.rysuj_dodatki(ekran, window, cx));
+                for k in kafelki.iter().filter(aktywny) {
+                    k.rysuj(ekran, window, cx);
+                    k.rysuj_dodatki(ekran, window, cx);
+                }
+                if let Some(n) = &narzedzia {
+                    n.rysuj(ekran, window, cx);
+                }
             },
         )
         .absolute()
@@ -133,7 +179,7 @@ impl Kiosk {
                     pole: self.kafle.pole(i),
                     nazwa: folder.nazwa.to_string_lossy().into_owned().into(),
                     zdjecia: zdjec(folder.zdjecia).into(),
-                    okladka: self.podglady.daj(folder.okladka).map(|w| (w.obraz.clone(), w.proporcja())),
+                    okladka: self.podglady.daj(folder.okladka).map(|w| (w.obraz.clone(), w.proporcja_obrazu())),
                     wybrane: wybrane[i],
                     wcisnieta: self.gesty.nacisniety() == Some(Cel::Kafelek(i)),
                 }
@@ -143,48 +189,77 @@ impl Kiosk {
 
     fn kafelek(&self, i: usize) -> Kafelek {
         let id = self.kolejnosc[i];
-        let pasek = self.siatka.pasek(i);
-        let szeroki = pasek.szer >= SZEROKI_PASEK;
-        let zdjecie = match (self.podglady.daj(id), self.miejsce_obrazu(i)) {
-            (Some(wpis), Some(miejsce)) => {
-                let trzymana = self.gesty.kadrowane() == Some(i);
-                let ramka = self.kadr(id).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana });
-                Zdjecie::Jest { obraz: wpis.obraz.clone(), miejsce, ramka }
-            }
-            _ if self.podglady.uszkodzone(id) => Zdjecie::Uszkodzone,
-            _ => Zdjecie::Wczytuje,
+        let zdjecie = match self.obrazek(id, self.miejsce_obrazu(i), self.gesty.kadrowane() == Some(i)) {
+            Some(obrazek) => Zdjecie::Jest(obrazek),
+            None if self.podglady.uszkodzone(id) => Zdjecie::Uszkodzone,
+            None => Zdjecie::Wczytuje,
         };
-        let inne = self.inne_formaty(id);
-        let zaznaczenie = self.wybor.pozycja(id, self.kanal()).map(|p| Zaznaczenie {
-            sztuki: p.sztuki,
-            inne: inne.as_ref().map(|(napis, ile)| if szeroki { napis.clone() } else { format!("+{ile}").into() }),
-            aktywne: self.aktywne == Some(id),
-            wcisniety: match self.gesty.nacisniety() {
-                Some(Cel::Przycisk { nr, zmiana }) if nr == i => Some(zmiana),
-                _ => None,
-            },
-        });
-        let zamowione_gdzie_indziej = inne.is_some();
+        let aktywne = self.aktywne() == Some(id);
         Kafelek {
             pole: self.siatka.pole(i),
-            pasek,
-            przyciski: self.siatka.przyciski(i),
+            pasek: self.siatka.pasek(i),
+            sztuki: self.siatka.sztuki(i),
             zdjecie,
-            zaznaczenie,
-            podpis: inne.map_or_else(|| self.podpis(id, szeroki).into(), |(napis, _)| napis),
-            zamowione_gdzie_indziej,
+            zaznaczenie: self.pozycja(id).map(|p| Zaznaczenie { sztuki: p.sztuki, aktywne }),
+            podpis: self.podpis(id),
+            chmurki: self.chmurki(id),
         }
     }
 
-    /// Nazwy i sztuki pozostałych formatów tego zdjęcia oraz ich suma.
-    fn inne_formaty(&self, id: ZdjecieId) -> Option<(SharedString, u32)> {
+    /// `None`, dopóki nie ma podglądu.
+    fn obrazek(&self, id: ZdjecieId, miejsce: Option<Miejsce>, trzymana: bool) -> Option<Obrazek> {
+        let obraz = self.podglady.daj(id)?.obraz.clone();
+        let ramka = self.kadr(id).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana });
+        Some(Obrazek { obraz, miejsce: miejsce?, ramka })
+    }
+
+    /// „10x15 - 2” dla każdego z pozostałych formatów, w których klient zamówił to zdjęcie.
+    fn chmurki(&self, id: ZdjecieId) -> Vec<SharedString> {
         if self.formaty.len() < 2 {
-            return None;
+            return Vec::new();
         }
-        let inne = self.wybor.formaty_zdjecia(id);
-        let inne: Vec<_> = inne.filter(|(k, _)| *k != self.kanal() && self.formaty.contains(k)).collect();
-        let napisy: Vec<_> = inne.iter().map(|(k, p)| format!("{}: {}", self.produkt(*k).nazwa(), p.sztuki)).collect();
-        (!inne.is_empty()).then(|| (napisy.join(", ").into(), inne.iter().map(|(_, p)| p.sztuki).sum()))
+        let sztuki = |k| Some((k, self.wybor.pozycja(id, k)?.sztuki)).filter(|_| k != self.kanal());
+        let napis = |(k, sztuki)| {
+            let produkt = self.produkt(k);
+            // Sam format nie wystarczy, gdy klient wybrał go na dwóch papierach.
+            let takich = self.formaty.iter().filter(|&&k| self.produkt(k).format == produkt.format).count();
+            let nazwa = if takich > 1 { produkt.nazwa() } else { produkt.format.clone() };
+            format!("{nazwa} - {sztuki}").into()
+        };
+        self.formaty.iter().filter_map(|&k| sztuki(k)).map(napis).collect()
+    }
+
+    fn narzedzia(&self, gora: f32, wysokosc: f32) -> Option<Narzedzia> {
+        let nr = self.nr_aktywnego().filter(|&nr| self.siatka.widac(nr, gora, wysokosc))?;
+        let pozycja = self.pozycja(self.kolejnosc[nr])?;
+        Some(Narzedzia {
+            panel: self.siatka.panel(nr, gora, wysokosc),
+            sztuki: pozycja.sztuki,
+            pelny: pozycja.pelny,
+            zmienione: pozycja.kadrowanie() != Kadrowanie::Cale,
+            wcisniete: match self.gesty.nacisniety() {
+                Some(Cel::Przycisk { co, .. }) => Some(co),
+                _ => None,
+            },
+        })
+    }
+
+    /// Jedno zdjęcie na cały ekran. Dotyk obsługuje `aplikacja`, tak samo jak na liście.
+    pub fn powiekszone_zdjecie(&self, id: ZdjecieId) -> impl IntoElement + use<> {
+        let obrazek = self.obrazek(id, self.miejsce_powiekszenia(id), self.gesty.kadrowane().is_some());
+        let pole = self.pole_powiekszenia.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let miejsce = pole.get().origin;
+                let ekran = Ekran { x: miejsce.x.into(), y: miejsce.y.into(), skala: window.scale_factor() };
+                if let Some(o) = &obrazek {
+                    o.rysuj(ekran, 0.0, true, window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 }
 
@@ -232,20 +307,21 @@ impl Teczka {
 impl Kafelek {
     fn rysuj(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
         let pole = ekran.na(self.pole);
-        if let Some(z) = &self.zaznaczenie {
-            karta(pole, ekran.na(self.pasek), z.aktywne, window);
+        match &self.zaznaczenie {
+            Some(z) if z.aktywne => karta(pole, styl::KARTA.aktywna, window),
+            Some(_) => {
+                let calosc = Prostokat { wys: pole.wys + self.pasek.wys, ..pole }.zaokraglij(ekran.skala);
+                karta(calosc, styl::KARTA.wybrana, window);
+            }
+            None => {
+                let zdjecie = if let Zdjecie::Jest(o) = &self.zdjecie { ekran.na(o.miejsce.obraz) } else { pole };
+                cien_pod(zdjecie, styl::ROG_ZDJECIA, styl::CIEN_ZDJECIA, window);
+            }
         }
         match &self.zdjecie {
-            Zdjecie::Jest { obraz, miejsce, ramka } => {
-                let miejsce = ekran.na(*miejsce);
+            Zdjecie::Jest(obrazek) => {
                 let rog = if self.zaznaczenie.is_some() { 0.0 } else { styl::ROG_ZDJECIA };
-                let b = prostokat(miejsce);
-                // Nieudane wgranie obrazu do karty graficznej zostawia puste miejsce do następnej klatki.
-                _ = window.paint_image(b, b, px(rog).into(), obraz.clone(), 0, false);
-                if let (Some(r), Some(z)) = (ramka, &self.zaznaczenie) {
-                    let na_ekranie = ramka_na_ekranie(miejsce, r.kadr).zaokraglij(ekran.skala);
-                    rysuj_ramke(miejsce, na_ekranie, r, z.aktywne, window);
-                }
+                obrazek.rysuj(ekran, rog, self.zaznaczenie.as_ref().is_some_and(|z| z.aktywne), window);
             }
             Zdjecie::Wczytuje | Zdjecie::Uszkodzone => {
                 kwadrat(pole, styl::ROG_ZDJECIA, PUSTE, window);
@@ -260,61 +336,176 @@ impl Kafelek {
             }
         }
         match &self.zaznaczenie {
-            Some(z) => {
-                z.rysuj(ekran.na(self.przyciski), window, cx);
-                if !z.aktywne {
-                    ptaszek(pole, window, cx);
-                }
-            }
-            None => {
-                let (waga, kolor) = if self.zamowione_gdzie_indziej {
-                    (FontWeight::SEMIBOLD, ZNAK)
-                } else {
-                    (FontWeight::NORMAL, TEKST_DRUGI)
-                };
-                // Podpis bliżej swojego zdjęcia niż tego pod spodem.
-                let miejsce = Prostokat { wys: self.pasek.wys * 0.75, ..self.pasek };
-                napis(self.podpis.clone(), DROBNE, waga, kolor, ekran.na(miejsce), window, cx);
+            Some(z) if !z.aktywne => self.liczba_sztuk(z.sztuki, ekran.na(self.sztuki), window, cx),
+            Some(_) => {}
+            // Podpis bliżej swojego zdjęcia niż tego pod spodem.
+            None => self.podpis.rysuj(Prostokat { y: pole.y + pole.wys + 6.0, wys: 54.0, ..pole }, false, window, cx),
+        }
+    }
+
+    /// Duża liczba w niebieskim prostokącie: z daleka widać, że zdjęcie jest wybrane. Obok
+    /// podpis, jeśli się mieści.
+    fn liczba_sztuk(&self, sztuki: u32, pole: Prostokat, window: &mut Window, cx: &mut App) {
+        let linia = linia_tekstu(format!("{sztuki} szt.").into(), 34.0, FontWeight::BOLD, NA_WYBRANYM, window);
+        let na_liczbe = (f32::from(linia.width()) + 40.0).round();
+        let na_podpis = pole.szer - na_liczbe - 14.0;
+        let jest_podpis = na_podpis >= NAJWEZSZY_PODPIS;
+        let liczba = Prostokat { szer: if jest_podpis { na_liczbe } else { pole.szer }, ..pole };
+        kwadrat(liczba, 10.0, WYBRANE, window);
+        rysuj_linie(&linia, 34.0, liczba, false, window, cx);
+        if jest_podpis {
+            let miejsce = Prostokat { x: pole.x + na_liczbe + 14.0, szer: na_podpis, ..pole };
+            self.podpis.rysuj(miejsce, true, window, cx);
+        }
+    }
+
+    /// To, co wystaje poza zdjęcie.
+    fn rysuj_dodatki(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
+        let pole = ekran.na(self.pole);
+        // Aktywne nie ma ptaszka, bo w rogu jest uchwyt ramki.
+        let jest_ptaszek = self.zaznaczenie.as_ref().is_some_and(|z| !z.aktywne);
+        if jest_ptaszek {
+            ptaszek(pole, window, cx);
+        }
+        let linie: Vec<_> = self
+            .chmurki
+            .iter()
+            .map(|c| linia_tekstu(c.clone(), DROBNE, FontWeight::BOLD, styl::DYMEK.1, window))
+            .collect();
+        let szerokosc = |l: &ShapedLine| f32::from(l.width()).ceil() + 28.0;
+        // Obok siebie, a na wąskim zdjęciu jedna pod drugą.
+        let prawo = pole.x + pole.szer - if jest_ptaszek { PTASZEK / 2.0 + PTASZEK_W_GLAB + 4.0 } else { 0.0 };
+        let razem = linie.iter().map(szerokosc).sum::<f32>() + 8.0 * linie.len().saturating_sub(1) as f32;
+        let obok = razem <= prawo - pole.x;
+        let na_srodku = |szer: f32| (pole.x + (pole.szer - szer) / 2.0).min(prawo - szer).max(pole.x - ZAPAS_KARTY).round();
+        let (mut x, mut y) = (na_srodku(razem), pole.y - CHMURKA_NAD);
+        for linia in &linie {
+            let szer = szerokosc(linia);
+            let miejsce = Prostokat { x: if obok { x } else { na_srodku(szer) }, y, szer, wys: CHMURKA };
+            kwadrat(miejsce.powieksz(2.0), 12.0, BIEL, window);
+            kwadrat(miejsce, 10.0, styl::DYMEK.0, window);
+            rysuj_linie(linia, DROBNE, miejsce, false, window, cx);
+            if obok {
+                x += szer + 8.0;
+            } else {
+                y += CHMURKA + 6.0;
             }
         }
     }
 }
 
-impl Zaznaczenie {
-    /// Przyciski − i + z liczbą sztuk pośrodku.
-    fn rysuj(&self, r: Prostokat, window: &mut Window, cx: &mut App) {
-        let k = styl::KAPSULA;
-        let promien = px(styl::promien_przycisku(r.wys));
-        window.paint_quad(quad(prostokat(r), promien, rgb(k.tlo), px(OBRYS_PASKA), rgb(k.obrys), BorderStyle::Solid));
-        let srednica = r.wys - 2.0 * OBRYS_PASKA;
-        // Ostatnia sztuka: ten sam przycisk usuwa zdjęcie z zamówienia, więc pokazuje kosz.
-        let minus = if self.sztuki > 1 { ikony::MINUS } else { ikony::KOSZ };
-        let przyciski = [
-            (-1, r.x, minus, k.minus),
-            (1, r.x + r.szer - r.wys, ikony::PLUS, k.plus),
-        ];
-        for (zmiana, x, ikona, kolory) in przyciski {
-            let pod_palcem = self.wcisniety == Some(zmiana);
-            let (tlo, kolor) = if pod_palcem { k.wcisniety } else { kolory };
-            // Kółko mieści się w obrysie całości, żeby go nie zamalować.
-            let kolko = Prostokat { x: x + OBRYS_PASKA, y: r.y + OBRYS_PASKA, szer: srednica, wys: srednica };
-            kwadrat(kolko, (styl::promien_przycisku(r.wys) - OBRYS_PASKA).min(srednica / 2.0), tlo, window);
-            znak(ikona, x + r.wys / 2.0, r.y + r.wys / 2.0, 30.0, kolor, window, cx);
+impl Obrazek {
+    fn rysuj(&self, ekran: Ekran, rog: f32, aktywne: bool, window: &mut Window) {
+        if let Some(kartka) = self.miejsce.kartka {
+            let kartka = ekran.na(kartka);
+            cien_pod(kartka, 0.0, styl::CIEN_ZDJECIA, window);
+            kwadrat(kartka, 0.0, BIEL, window);
         }
-        let srodek = Prostokat { x: r.x + r.wys + 4.0, szer: r.szer - 2.0 * r.wys - 8.0, ..r };
-        let liczba = self.sztuki.to_string();
-        match &self.inne {
-            None => {
-                let tekst = if r.szer >= SZEROKI_PASEK { format!("{liczba} szt.") } else { liczba };
-                napis(tekst.into(), DUZE, FontWeight::BOLD, k.tekst, srodek, window, cx);
-            }
-            Some(inne) => {
-                let gora = Prostokat { y: r.y + 2.0, wys: 28.0, ..srodek };
-                napis(liczba.into(), DUZE - 2.0, FontWeight::BOLD, k.tekst, gora, window, cx);
-                let dol = Prostokat { y: r.y + 26.0, wys: 24.0, ..srodek };
-                napis(inne.clone(), NAJMNIEJSZE, FontWeight::NORMAL, k.drugi, dol, window, cx);
-            }
+        let miejsce = ekran.na(self.miejsce.obraz);
+        let b = prostokat(miejsce);
+        // Nieudane wgranie obrazu do karty graficznej zostawia puste miejsce do następnej klatki.
+        _ = window.paint_image(b, b, px(rog).into(), self.obraz.clone(), 0, false);
+        if let Some(r) = &self.ramka {
+            let na_ekranie = ramka_na_ekranie(miejsce, r.kadr).zaokraglij(ekran.skala);
+            rysuj_ramke(miejsce, na_ekranie, r, aktywne, window);
         }
+    }
+}
+
+impl Podpis {
+    fn rysuj(&self, pole: Prostokat, od_lewej: bool, window: &mut Window, cx: &mut App) {
+        let mut linia = |tekst: &SharedString, rozmiar, waga, kolor, pole: Prostokat| {
+            let linia = skrocona(tekst.clone(), rozmiar, waga, kolor, pole.szer, window);
+            rysuj_linie(&linia, rozmiar, pole, od_lewej, window, cx);
+        };
+        let Some(data) = &self.data else {
+            return linia(&self.nazwa, DROBNE, FontWeight::NORMAL, TEKST_DRUGI, pole);
+        };
+        let polowa = (pole.wys / 2.0).round();
+        linia(data, DROBNE, FontWeight::SEMIBOLD, TEKST, Prostokat { wys: polowa, ..pole });
+        let dol = Prostokat { y: pole.y + polowa, wys: pole.wys - polowa, ..pole };
+        linia(&self.nazwa, NAJMNIEJSZE, FontWeight::NORMAL, TEKST_DRUGI, dol);
+    }
+}
+
+impl Narzedzia {
+    fn rysuj(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
+        const MARGINES: f32 = 10.0;
+        let calosc = ekran.na(self.panel.pole);
+        cien_pod(calosc, 16.0, styl::CIEN_NARZEDZI, window);
+        window.paint_quad(quad(prostokat(calosc), px(16.0), rgb(BIEL), px(3.0), rgb(WYBRANE), BorderStyle::Solid));
+        for (narzedzie, pole) in self.panel.narzedzia() {
+            let pole = ekran.na(pole);
+            // Miejsca narzędzi się stykają, a rysunki mają między sobą odstęp.
+            let lewo = if pole.x <= calosc.x { MARGINES } else { MARGINES / 2.0 };
+            let prawo = if pole.x + pole.szer >= calosc.x + calosc.szer { MARGINES } else { MARGINES / 2.0 };
+            let r = Prostokat {
+                x: pole.x + lewo,
+                y: pole.y + MARGINES,
+                szer: pole.szer - lewo - prawo,
+                wys: pole.wys - 2.0 * MARGINES,
+            };
+            let k = styl::NARZEDZIA;
+            let wcisniete = self.wcisniete == Some(narzedzie);
+            let (x, y) = (r.x + r.szer / 2.0, r.y + r.wys / 2.0);
+            let (znaczek, podpis, wlaczone) = match narzedzie {
+                Narzedzie::Mniej | Narzedzie::Wiecej => {
+                    let (ikona, kolory) = match narzedzie {
+                        Narzedzie::Wiecej => (ikony::PLUS, k.plus),
+                        _ if self.sztuki > 1 => (ikony::MINUS, k.minus),
+                        // Ostatnia sztuka: ten sam przycisk usuwa zdjęcie z zamówienia.
+                        _ => (ikony::KOSZ, k.minus),
+                    };
+                    let (tlo, kolor) = if wcisniete { k.wcisniety } else { kolory };
+                    kwadrat(r, PROMIEN, tlo, window);
+                    znak(ikona, x, y, 32.0, kolor, window, cx);
+                    continue;
+                }
+                Narzedzie::Sztuki => {
+                    // Wygląda jak pole do wpisywania, bo dotknięcie otwiera klawiaturę.
+                    let tlo = if wcisniete { ARKUSZ_WCISNIETY } else { BIEL };
+                    window.paint_quad(quad(prostokat(r), px(PROMIEN), rgb(tlo), px(2.0), rgb(ARKUSZ_OBRYS), BorderStyle::Solid));
+                    napis(self.sztuki.to_string().into(), 34.0, FontWeight::BOLD, TEKST, r, window, cx);
+                    continue;
+                }
+                Narzedzie::PelnyEkran => {
+                    let kreska = Prostokat { x: pole.x, y: r.y + 4.0, szer: 1.0, wys: r.wys - 8.0 };
+                    window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA)));
+                    (ikony::PELNY_EKRAN, "Pełny ekran", false)
+                }
+                Narzedzie::Obroc => (ikony::OBROT, "Obróć", false),
+                // Włączone ma też inny znak, nie tylko kolor.
+                Narzedzie::PelnyKadr if self.pelny => (ikony::PTASZEK, "Pełny kadr", true),
+                Narzedzie::PelnyKadr => (ikony::PELNY_KADR, "Pełny kadr", false),
+                Narzedzie::Reset => (ikony::RESET, "Reset", false),
+            };
+            let nieczynne = narzedzie == Narzedzie::Reset && !self.zmienione;
+            let (tlo, kolor) = match (wcisniete && !nieczynne, wlaczone) {
+                (true, _) => k.wcisniety,
+                (_, true) => (WYBRANE, NA_WYBRANYM),
+                _ => (BIEL, if nieczynne { k.nieczynny } else { TEKST }),
+            };
+            kwadrat(r, PROMIEN, tlo, window);
+            znak(znaczek, x, r.y + 20.0, 30.0, kolor, window, cx);
+            let dol = Prostokat { y: r.y + 38.0, wys: 26.0, ..r };
+            napis(podpis.into(), NAJMNIEJSZE, FontWeight::SEMIBOLD, kolor, dol, window, cx);
+        }
+    }
+}
+
+/// „Lipiec 2026” nad zdjęciami z tego miesiąca, a dalej linia do końca listy.
+fn nazwa_grupy(pole: Prostokat, nazwa: SharedString, zdjecia: SharedString, window: &mut Window, cx: &mut App) {
+    // Dół zostaje wolny na chmurki i ptaszki pierwszych zdjęć.
+    let linia = Prostokat { wys: 44.0, ..pole };
+    let tytul = linia_tekstu(nazwa, NAGLOWEK, FontWeight::BOLD, TEKST, window);
+    rysuj_linie(&tytul, NAGLOWEK, linia, true, window, cx);
+    let x = pole.x + f32::from(tytul.width()) + 18.0;
+    let ile = linia_tekstu(zdjecia, DROBNE, FontWeight::NORMAL, TEKST_DRUGI, window);
+    rysuj_linie(&ile, DROBNE, Prostokat { x, y: linia.y + 3.0, ..linia }, true, window, cx);
+    let x = (x + f32::from(ile.width()) + 18.0).round();
+    let kreska = Prostokat { x, y: (linia.y + linia.wys / 2.0 + 2.0).round(), szer: pole.x + pole.szer - x, wys: 2.0 };
+    if kreska.szer > 0.0 {
+        window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA_GRUPY)));
     }
 }
 
@@ -418,23 +609,28 @@ fn ramka_przerywana(r: Prostokat, linia: f32, window: &mut Window) {
     }
 }
 
-/// Wspólne tło zdjęcia i jego przycisków. To, które klient właśnie obrabia, wyraźnie się różni.
-fn karta(pole: Prostokat, pasek: Prostokat, aktywne: bool, window: &mut Window) {
-    let calosc = Prostokat { wys: pasek.y + pasek.wys - pole.y, ..pole }.powieksz(ZAPAS_KARTY);
-    let k = styl::KARTA;
-    let (tlo, obrys) = if aktywne { k.aktywna } else { k.wybrana };
-    window.paint_quad(quad(prostokat(calosc), px(k.promien), rgb(tlo), px(4.0), rgb(obrys), BorderStyle::Solid));
+/// Tło zaznaczonego zdjęcia. To, które klient właśnie obrabia, wyraźnie się różni.
+fn karta(pole: Prostokat, (tlo, obrys, grubosc): (u32, u32, f32), window: &mut Window) {
+    let (calosc, promien) = (pole.powieksz(ZAPAS_KARTY), styl::KARTA.promien);
+    cien_pod(calosc, promien, styl::CIEN_ZDJECIA, window);
+    window.paint_quad(quad(prostokat(calosc), px(promien), rgb(tlo), px(grubosc), rgb(obrys), BorderStyle::Solid));
 }
 
-/// Znacznik na zdjęciu już zaznaczonym. Aktywne go nie ma, bo w rogu jest uchwyt ramki.
+/// Cień: kolor z kryciem, przesunięcie w dół i rozmycie. Karta graficzna liczy go z prostokąta,
+/// bez rozmywania obrazu, więc nie spowalnia przewijania.
+fn cien_pod(pole: Prostokat, promien: f32, (kolor, w_dol, rozmycie): (u32, f32, f32), window: &mut Window) {
+    window.paint_drop_shadows(prostokat(pole), px(promien).into(), &[styl::cien(kolor, w_dol, rozmycie)]);
+}
+
+/// Znacznik zaznaczonego zdjęcia. Leży na rogu i wystaje na tło, więc widać go na każdym zdjęciu.
 fn ptaszek(pole: Prostokat, window: &mut Window, cx: &mut App) {
-    let (x, y) = (pole.x + pole.szer - 30.0, pole.y + 30.0);
+    let (x, y) = (pole.x + pole.szer - PTASZEK_W_GLAB, pole.y + PTASZEK_W_GLAB);
     let (tlo, kolor, obwodka) = styl::PTASZEK_ZDJECIA;
-    for (srednica, kolor) in [(48.0, obwodka), (42.0, tlo)] {
+    for (srednica, kolor) in [(PTASZEK, obwodka), (PTASZEK - 8.0, tlo)] {
         let kolo = Prostokat { x: x - srednica / 2.0, y: y - srednica / 2.0, szer: srednica, wys: srednica };
         kwadrat(kolo, srednica / 2.0, kolor, window);
     }
-    znak(ikony::PTASZEK, x, y, 30.0, kolor, window, cx);
+    znak(ikony::PTASZEK, x, y, 42.0, kolor, window, cx);
 }
 
 // ---- drobne narzędzia
@@ -486,18 +682,27 @@ fn dwie_linie(tekst: SharedString, pole: Prostokat, window: &mut Window, cx: &mu
 
 /// Jedna linia na środku pola. Za długa kończy się wielokropkiem.
 fn napis(tekst: SharedString, rozmiar: f32, waga: FontWeight, kolor: u32, pole: Prostokat, window: &mut Window, cx: &mut App) {
-    if tekst.is_empty() {
-        return;
-    }
+    let linia = skrocona(tekst, rozmiar, waga, kolor, pole.szer, window);
+    rysuj_linie(&linia, rozmiar, pole, false, window, cx);
+}
+
+/// Za długi tekst kończy się wielokropkiem.
+fn skrocona(tekst: SharedString, rozmiar: f32, waga: FontWeight, kolor: u32, szer: f32, window: &Window) -> ShapedLine {
     let uloz = |tekst: SharedString| linia_tekstu(tekst, rozmiar, waga, kolor, window);
-    let mut linia = uloz(tekst.clone());
-    if f32::from(linia.width()) > pole.szer {
-        let miejsce = px(pole.szer) - uloz("…".into()).width();
-        let skrocony = tekst[..linia.closest_index_for_x(miejsce)].trim_end();
-        linia = uloz(format!("{skrocony}…").into());
+    let linia = uloz(tekst.clone());
+    if f32::from(linia.width()) <= szer {
+        return linia;
     }
+    let miejsce = px(szer) - uloz("…".into()).width();
+    let skrocony = tekst[..linia.closest_index_for_x(miejsce)].trim_end();
+    uloz(format!("{skrocony}…").into())
+}
+
+/// Tekst na środku wysokości pola: od lewej albo pośrodku.
+fn rysuj_linie(linia: &ShapedLine, rozmiar: f32, pole: Prostokat, od_lewej: bool, window: &mut Window, cx: &mut App) {
     let wysokosc = (rozmiar * 1.35).round();
-    let x = (pole.x + (pole.szer - f32::from(linia.width())) / 2.0).round();
+    let wolne = if od_lewej { 0.0 } else { pole.szer - f32::from(linia.width()) };
+    let x = (pole.x + wolne / 2.0).round();
     let y = (pole.y + (pole.wys - wysokosc) / 2.0).round();
     _ = linia.paint(point(px(x), px(y)), px(wysokosc), TextAlign::Left, None, window, cx);
 }

@@ -13,18 +13,22 @@ use std::{
 };
 
 /// Między zdjęciami. Na kiosku 28 pikseli to 8 mm: palec trafia w jedno zdjęcie, a oko widzi,
-/// do którego należą przyciski.
+/// do którego należy podpis.
 pub const ODSTEP: f32 = 28.0;
-/// Pasek pod zdjęciem. Cała jego wysokość reaguje na palec: na kiosku 68 pikseli to 1,8 cm.
+/// Pasek pod zdjęciem na podpis i liczbę sztuk.
 const PASEK: f32 = 68.0;
-/// Średnica narysowanych przycisków − i +.
-pub const PRZYCISK: f32 = 56.0;
-/// Od zdjęcia do przycisków. Mieści się tu obwódka zaznaczonego zdjęcia.
-const NAD_PRZYCISKIEM: f32 = 10.0;
-/// Na szerokim zdjęciu przyciski zostają blisko siebie, pośrodku.
-const NAJSZERSZY_PASEK: f32 = 300.0;
-/// Tyle miejsca zajmują oba przyciski i liczba między nimi.
+/// Od zdjęcia do liczby sztuk albo do panelu z narzędziami. Mieści się tu obwódka
+/// zaznaczonego zdjęcia.
+const POD_ZDJECIEM: f32 = 10.0;
+/// Węższe zdjęcie dostaje pole tej szerokości, żeby zmieścił się podpis i liczba sztuk.
 const NAJWEZSZE_POLE: f32 = 168.0;
+/// Miejsce na nazwę grupy zdjęć, np. „Lipiec 2026”.
+pub const NAGLOWEK_GRUPY: f32 = 72.0;
+/// Panel z narzędziami pod aktywnym zdjęciem. Razem z odstępem kończy się tam, gdzie może się
+/// zaczynać zdjęcie poniżej.
+const WYSOKOSC_PANELU: f32 = PASEK + ODSTEP - POD_ZDJECIEM;
+/// Tyle zostaje między panelem a brzegiem listy.
+const BRZEG_PANELU: f32 = 8.0;
 /// O tyle bok zdjęcia może odbiegać od zamierzonego, żeby wypełnić szerokość ekranu.
 const TOLERANCJA: RangeInclusive<f32> = 0.92..=1.18;
 /// Ile kosztuje zmiana wielkości zdjęcia w porównaniu z pustym miejscem.
@@ -56,13 +60,51 @@ pub const WIELKOSCI: RangeInclusive<usize> = 1..=7;
 /// Od tej wielkości zaczyna każdy klient.
 pub const WIELKOSC_NA_START: usize = 3;
 
+/// Co można zrobić z aktywnym zdjęciem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Czesc {
-    Pole,
-    Minus,
-    Plus,
-    /// Środek paska, między przyciskami.
-    Liczba,
+pub enum Narzedzie {
+    /// Sztuka mniej. Ostatnia usuwa zdjęcie z zamówienia.
+    Mniej,
+    /// Liczba sztuk. Dotknięcie pozwala ją wpisać.
+    Sztuki,
+    Wiecej,
+    PelnyEkran,
+    Obroc,
+    PelnyKadr,
+    Reset,
+}
+
+/// Narzędzia od lewej i szerokość miejsca, w którym każde reaguje na palec. Panel ma zawsze tę
+/// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie.
+const NARZEDZIA: [(Narzedzie, f32); 7] = [
+    (Narzedzie::Mniej, 70.0),
+    (Narzedzie::Sztuki, 86.0),
+    (Narzedzie::Wiecej, 70.0),
+    (Narzedzie::PelnyEkran, 134.0),
+    (Narzedzie::Obroc, 86.0),
+    (Narzedzie::PelnyKadr, 122.0),
+    (Narzedzie::Reset, 86.0),
+];
+
+/// Panel z narzędziami, we współrzędnych całej listy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub pole: Prostokat,
+}
+
+impl Panel {
+    /// Narzędzia i ich miejsca. Stykają się, więc palec między dwoma zawsze trafia w jedno z nich.
+    pub fn narzedzia(self) -> impl Iterator<Item = (Narzedzie, Prostokat)> {
+        let mut x = self.pole.x;
+        NARZEDZIA.into_iter().map(move |(narzedzie, szer)| {
+            x += szer;
+            (narzedzie, Prostokat { x: x - szer, szer, ..self.pole })
+        })
+    }
+
+    pub fn traf(self, x: f32, y: f32) -> Option<Narzedzie> {
+        self.narzedzia().find(|(_, pole)| pole.zawiera(x, y)).map(|(narzedzie, _)| narzedzie)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,6 +117,10 @@ pub struct Siatka {
     pola: Vec<Prostokat>,
     /// Najniższy dół (razem z paskiem) wśród zdjęć od początku listy do tego.
     dol: Vec<f32>,
+    /// Części listy ułożone osobno i czy każda z nich może się kończyć nierówno.
+    odcinki: Vec<(Range<usize>, bool)>,
+    /// Górna krawędź nazwy każdej grupy.
+    nazwy_grup: Vec<f32>,
     wysokosc: f32,
 }
 
@@ -88,15 +134,18 @@ pub struct Kotwica {
 
 impl Siatka {
     pub fn nowa(proporcje: &[f32], szerokosc: f32, wysokosc_okna: f32, wielkosc: usize) -> Self {
-        Self::default().odswiezona(proporcje, szerokosc, wysokosc_okna, wielkosc, 0.0)
+        Self::default().odswiezona(proporcje, &[], szerokosc, wysokosc_okna, wielkosc, 0.0)
     }
 
     /// Układ dla podanych proporcji (szerokość / wysokość), w kolejności na ekranie.
     /// Odcinki, w których nic się nie zmieniło, przepisuje bez liczenia od nowa.
-    /// `nad`: tyle miejsca nad pierwszym zdjęciem zajmują foldery.
+    /// `grupy`: numery zdjęć, od których zaczynają się kolejne grupy z nazwą. Pierwsza to zero.
+    /// Puste, gdy lista nie jest podzielona. `nad`: tyle miejsca nad pierwszym zdjęciem zajmują
+    /// foldery.
     pub fn odswiezona(
         &self,
         proporcje: &[f32],
+        grupy: &[usize],
         szerokosc: f32,
         wysokosc_okna: f32,
         wielkosc: usize,
@@ -110,31 +159,36 @@ impl Siatka {
             dla: (szerokosc, wysokosc_okna, wielkosc),
             pola: Vec::with_capacity(ile),
             dol: Vec::with_capacity(ile),
+            odcinki: Vec::new(),
+            nazwy_grup: Vec::with_capacity(grupy.len()),
             wysokosc: ODSTEP + nad,
         };
-        if wielkosc == 1 {
-            for &p in proporcje {
-                let (szer, wys) = w.najwieksze(p);
-                let x = ODSTEP + ((w.szerokosc - szer) / 2.0).round();
-                s.dodaj(Prostokat { x, y: s.wysokosc, szer, wys });
+        let poczatki = if grupy.is_empty() { &[0][..] } else { grupy };
+        for (nr, &od) in poczatki.iter().enumerate() {
+            let koniec = poczatki.get(nr + 1).copied().unwrap_or(ile);
+            for start in (od..koniec).step_by(ODCINEK * wielkosc) {
+                let stop = (start + ODCINEK * wielkosc).min(koniec);
+                s.odcinki.push((start..stop, stop == koniec));
             }
-            return s;
         }
-        let dlugosc = ODCINEK * wielkosc;
-        let mut odcinki: Vec<_> = proporcje
-            .chunks(dlugosc)
-            .enumerate()
-            .map(|(nr, odcinek)| {
-                let zakres = nr * dlugosc..nr * dlugosc + odcinek.len();
-                let ostatni = zakres.end == ile;
-                let bez_zmian = self.dla == s.dla
-                    && self.proporcje.get(zakres.clone()) == Some(odcinek)
-                    && ostatni == (zakres.end == self.ile());
-                Odcinek { proporcje: odcinek, zakres, ostatni, bez_zmian, nowe: Vec::new() }
+        let mut odcinki: Vec<_> = s
+            .odcinki
+            .iter()
+            .map(|(zakres, ostatni)| Odcinek {
+                proporcje: &proporcje[zakres.clone()],
+                zakres: zakres.clone(),
+                ostatni: *ostatni,
+                bez_zmian: self.dla == s.dla && self.ma_odcinek(zakres, *ostatni, proporcje),
+                nowe: Vec::new(),
             })
             .collect();
-        policz_zmienione(&mut odcinki, &w);
+        policz_zmienione(&mut odcinki, &w, wielkosc == 1);
+        let mut grupy = grupy.iter().peekable();
         for odcinek in odcinki {
+            if grupy.next_if_eq(&&odcinek.zakres.start).is_some() {
+                s.nazwy_grup.push(s.wysokosc);
+                s.wysokosc += NAGLOWEK_GRUPY;
+            }
             let gora = s.wysokosc;
             if odcinek.bez_zmian {
                 // Pierwsze zdjęcie odcinka zawsze leży na jego górnej krawędzi.
@@ -146,6 +200,13 @@ impl Siatka {
             }
         }
         s
+    }
+
+    /// Czy ten układ ma już taki sam odcinek z takimi samymi zdjęciami.
+    fn ma_odcinek(&self, zakres: &Range<usize>, ostatni: bool, proporcje: &[f32]) -> bool {
+        let nr = self.odcinki.binary_search_by_key(&zakres.start, |(z, _)| z.start);
+        nr.is_ok_and(|nr| self.odcinki[nr] == (zakres.clone(), ostatni))
+            && self.proporcje[zakres.clone()] == proporcje[zakres.clone()]
     }
 
     /// Czy oba układy wyglądają na ekranie tak samo.
@@ -190,42 +251,41 @@ impl Siatka {
         self.pola[i]
     }
 
+    /// Pasek pod zdjęciem, tej samej szerokości.
     pub fn pasek(&self, i: usize) -> Prostokat {
         let pole = self.pole(i);
-        let szer = pole.szer.min(NAJSZERSZY_PASEK);
-        let x = pole.x + ((pole.szer - szer) / 2.0).round();
-        Prostokat { x, y: pole.y + pole.wys, szer, wys: PASEK }
+        Prostokat { y: pole.y + pole.wys, wys: PASEK, ..pole }
     }
 
-    /// Miejsce na przyciski i liczbę sztuk, narysowane na pasku. − i + to jego końce.
-    pub fn przyciski(&self, i: usize) -> Prostokat {
+    /// Miejsce na liczbę sztuk w pasku pod zaznaczonym zdjęciem.
+    pub fn sztuki(&self, i: usize) -> Prostokat {
         let pasek = self.pasek(i);
-        Prostokat { y: pasek.y + NAD_PRZYCISKIEM, wys: PRZYCISK, ..pasek }
+        Prostokat { y: pasek.y + POD_ZDJECIEM, wys: PASEK - 1.6 * POD_ZDJECIEM, ..pasek }
     }
 
-    pub fn traf(&self, x: f32, y: f32) -> Option<(usize, Czesc)> {
+    /// Panel z narzędziami zdjęcia `i`. Gdy dół zdjęcia jest poza ekranem, panel zatrzymuje się
+    /// przy dolnej krawędzi listy, żeby zawsze było go widać.
+    pub fn panel(&self, i: usize, przewiniecie: f32, wysokosc_okna: f32) -> Panel {
+        let pole = self.pole(i);
+        let szer: f32 = NARZEDZIA.iter().map(|(_, szer)| szer).sum();
+        let najdalej = (self.dla.0 - szer - BRZEG_PANELU).max(BRZEG_PANELU);
+        let x = (pole.x + (pole.szer - szer) / 2.0).round().clamp(BRZEG_PANELU, najdalej);
+        let najnizej = przewiniecie + wysokosc_okna - WYSOKOSC_PANELU - BRZEG_PANELU;
+        let y = (pole.y + pole.wys + POD_ZDJECIEM).min(najnizej).max(pole.y);
+        Panel { pole: Prostokat { x, y, szer, wys: WYSOKOSC_PANELU } }
+    }
+
+    /// Numery widocznych grup i miejsca na ich nazwy.
+    pub fn nazwy_grup(&self, przewiniecie: f32, wysokosc_okna: f32) -> impl Iterator<Item = (usize, Prostokat)> {
+        let pole = |&y: &f32| Prostokat { x: ODSTEP, y, szer: self.dla.0 - 2.0 * ODSTEP, wys: NAGLOWEK_GRUPY };
+        let widac = move |p: &Prostokat| p.y + p.wys > przewiniecie && p.y < przewiniecie + wysokosc_okna;
+        self.nazwy_grup.iter().map(pole).enumerate().filter(move |(_, p)| widac(p))
+    }
+
+    /// Zdjęcie pod palcem. Pasek z podpisem też do niego należy.
+    pub fn traf(&self, x: f32, y: f32) -> Option<usize> {
         // Zakres kończy się na zdjęciach zaczynających się nad palcem albo tuż pod nim.
-        self.widoczne(y, 1.0).find_map(|i| {
-            if self.pole(i).zawiera(x, y) {
-                return Some((i, Czesc::Pole));
-            }
-            let pasek = self.pasek(i);
-            pasek.zawiera(x, y).then(|| {
-                let czesc = match x - pasek.x {
-                    dx if dx < PASEK => Czesc::Minus,
-                    dx if dx >= pasek.szer - PASEK => Czesc::Plus,
-                    _ => Czesc::Liczba,
-                };
-                (i, czesc)
-            })
-        })
-    }
-
-    /// Róg ramki aktywnego zdjęcia `i` pod palcem. Sprawdzać przed `traf`, bo róg wystaje poza
-    /// zdjęcie. Przyciski pod zdjęciem mają pierwszeństwo.
-    pub fn rog(&self, i: usize, obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
-        let rog = uchwyt(obraz, kadr, x, y).filter(|u| matches!(u, Uchwyt::Rog { .. }));
-        rog.filter(|_| !self.przyciski(i).zawiera(x, y))
+        self.widoczne(y, 1.0).find(|&i| self.pole(i).zawiera(x, y) || self.pasek(i).zawiera(x, y))
     }
 
     /// Zapamiętuje, co jest na górze ekranu.
@@ -252,6 +312,15 @@ impl Siatka {
         let p = self.pole(i);
         let najnizej = (wysokosc_okna - p.wys - PASEK).max(ODSTEP);
         p.y - gora.clamp(ODSTEP, najnizej)
+    }
+
+    /// Najbliższe przewinięcie, przy którym widać całe zdjęcie `i` i jego narzędzia. Bez zmian,
+    /// gdy już je widać.
+    pub fn przewiniecie_z_narzedziami(&self, i: usize, przewiniecie: f32, wysokosc_okna: f32) -> f32 {
+        let p = self.pole(i);
+        let gora = p.y - ODSTEP;
+        let dol = p.y + p.wys + POD_ZDJECIEM + WYSOKOSC_PANELU + BRZEG_PANELU - wysokosc_okna;
+        przewiniecie.max(dol).min(gora).clamp(0.0, self.najdalej(wysokosc_okna))
     }
 }
 
@@ -316,8 +385,10 @@ struct Odcinek<'a> {
 
 /// Zmiana wielkości zdjęć układa całą listę. Przy 5000 zdjęć w jednym wątku gubiłoby to
 /// kilka klatek, a odcinki od siebie nie zależą, więc dzielą się nimi wszystkie rdzenie.
-fn policz_zmienione(odcinki: &mut [Odcinek], w: &Wymiary) {
-    let policz = |o: &mut Odcinek| o.nowe = uloz(o.proporcje, w, o.ostatni);
+fn policz_zmienione(odcinki: &mut [Odcinek], w: &Wymiary, po_jednym: bool) {
+    let policz = |o: &mut Odcinek| {
+        o.nowe = if po_jednym { uloz_po_jednym(o.proporcje, w) } else { uloz(o.proporcje, w, o.ostatni) };
+    };
     let mut zmienione: Vec<_> = odcinki.iter_mut().filter(|o| !o.bez_zmian).collect();
     if zmienione.len() < DUZO_ODCINKOW {
         zmienione.into_iter().for_each(policz);
@@ -330,6 +401,18 @@ fn policz_zmienione(odcinki: &mut [Odcinek], w: &Wymiary) {
             s.spawn(move || grupa.iter_mut().for_each(|o| policz(o)));
         }
     });
+}
+
+/// Jedno zdjęcie na ekran, pośrodku. Współrzędne jak w [`uloz`].
+fn uloz_po_jednym(zdjecia: &[f32], w: &Wymiary) -> Vec<Prostokat> {
+    let mut y = 0.0;
+    let miejsce = |&proporcja: &f32| {
+        let (szer, wys) = w.najwieksze(proporcja);
+        let pole = Prostokat { x: ((w.szerokosc - szer) / 2.0).round(), y, szer, wys };
+        y += wys + PASEK + ODSTEP;
+        pole
+    };
+    zdjecia.iter().map(miejsce).collect()
 }
 
 /// Odcinek dolnej krawędzi ułożonych już zdjęć: od `x` na szerokość `szer` wolne jest
@@ -525,6 +608,11 @@ pub fn uchwyt(obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
     }
 }
 
+/// Róg ramki aktywnego zdjęcia pod palcem. Sprawdzać przed zdjęciami, bo róg wystaje poza swoje.
+pub fn rog(obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
+    uchwyt(obraz, kadr, x, y).filter(|u| matches!(u, Uchwyt::Rog { .. }))
+}
+
 #[cfg(test)]
 mod testy {
     use super::*;
@@ -551,11 +639,10 @@ mod testy {
             assert_eq!(s.ile(), 5003);
             for i in 0..5003 {
                 let (p, b) = (s.pole(i), s.pasek(i));
-                assert_eq!(s.traf(p.x, p.y), Some((i, Czesc::Pole)));
-                assert_eq!(s.traf(p.x + p.szer - 1.0, p.y + p.wys - 1.0), Some((i, Czesc::Pole)));
-                assert_eq!(s.traf(b.x + 5.0, b.y + 30.0), Some((i, Czesc::Minus)));
-                assert_eq!(s.traf(b.x + b.szer - 5.0, b.y + 30.0), Some((i, Czesc::Plus)));
-                assert_eq!(s.traf(b.x + b.szer / 2.0, b.y + 30.0), Some((i, Czesc::Liczba)));
+                assert_eq!(s.traf(p.x, p.y), Some(i));
+                assert_eq!(s.traf(p.x + p.szer - 1.0, p.y + p.wys - 1.0), Some(i));
+                assert_eq!(s.traf(b.x + 5.0, b.y + 30.0), Some(i));
+                assert_eq!(s.traf(b.x + b.szer - 5.0, b.y + b.wys - 1.0), Some(i));
                 assert_eq!(s.traf(p.x - 5.0, p.y + 5.0), None);
                 assert_eq!(s.traf(p.x + 5.0, p.y - 5.0), None);
             }
@@ -564,23 +651,56 @@ mod testy {
     }
 
     #[test]
-    fn caly_narysowany_przycisk_reaguje_na_palec() {
-        let s = Siatka::nowa(&mieszanka(300), SZER, WYS, 7);
-        for i in 0..s.ile() {
-            let (r, pasek) = (s.przyciski(i), s.pasek(i));
-            assert!(r.y >= pasek.y && r.y + r.wys <= pasek.y + pasek.wys);
-            // Między przyciskami zostaje miejsce na liczbę sztuk.
-            assert!(r.szer >= 2.0 * PRZYCISK + 40.0, "{r:?}");
-            for y in [r.y, r.y + PRZYCISK - 1.0] {
-                for dx in [0.0, PRZYCISK - 1.0] {
-                    assert_eq!(s.traf(r.x + dx, y), Some((i, Czesc::Minus)));
-                    assert_eq!(s.traf(r.x + r.szer - 1.0 - dx, y), Some((i, Czesc::Plus)));
+    fn panel_z_narzedziami_miesci_sie_na_ekranie_i_reaguje_na_palec() {
+        for wielkosc in WIELKOSCI {
+            let s = Siatka::nowa(&mieszanka(300), SZER, WYS, wielkosc);
+            for i in 0..s.ile() {
+                let zdjecie = s.pole(i);
+                // Całe zdjęcie na ekranie: panel jest tuż pod nim i nie sięga następnego.
+                let gora = zdjecie.y - ODSTEP;
+                let panel = s.panel(i, gora, WYS);
+                assert_eq!(panel.pole.y, zdjecie.y + zdjecie.wys + POD_ZDJECIEM.min(WYS - ODSTEP - zdjecie.wys - WYSOKOSC_PANELU - BRZEG_PANELU));
+                assert!(panel.pole.x >= 0.0 && panel.pole.x + panel.pole.szer <= SZER, "{panel:?}");
+                let mut x = panel.pole.x;
+                for (narzedzie, pole) in panel.narzedzia() {
+                    assert_eq!(pole.x, x);
+                    // Na kiosku 70 pikseli to 1,9 cm.
+                    assert!(pole.szer >= 70.0 && pole.wys >= 70.0);
+                    for (px, py) in [(pole.x, pole.y), (pole.x + pole.szer - 1.0, pole.y + pole.wys - 1.0)] {
+                        assert_eq!(panel.traf(px, py), Some(narzedzie));
+                    }
+                    x += pole.szer;
                 }
+                assert_eq!(x, panel.pole.x + panel.pole.szer);
+                assert_eq!(panel.traf(panel.pole.x - 1.0, panel.pole.y + 5.0), None);
+                // Widać tylko górę zdjęcia: panel czeka przy dolnej krawędzi ekranu.
+                let gora = zdjecie.y + 120.0 - WYS;
+                let panel = s.panel(i, gora, WYS).pole;
+                assert!(panel.y >= zdjecie.y && panel.y + panel.wys <= gora + WYS, "{panel:?}");
             }
         }
     }
 
     /// Pionowe zdjęcie jest obróconym poziomym, a nie poziomym zmniejszonym do jego wysokości.
+    #[test]
+    fn dotkniete_zdjecie_wjezdza_cale_na_ekran() {
+        for wielkosc in WIELKOSCI {
+            let s = Siatka::nowa(&mieszanka(300), SZER, WYS, wielkosc);
+            for i in 0..s.ile() {
+                let p = s.pole(i);
+                for start in [p.y - WYS + 10.0, p.y - 100.0, p.y + p.wys - 10.0] {
+                    let start = start.clamp(0.0, s.najdalej(WYS));
+                    let cel = s.przewiniecie_z_narzedziami(i, start, WYS);
+                    assert!(cel <= p.y && p.y + p.wys <= cel + WYS, "{i}: {cel} {p:?}");
+                    let panel = s.panel(i, cel, WYS).pole;
+                    assert!(panel.y >= cel && panel.y + panel.wys <= cel + WYS);
+                    // Drugie wywołanie niczego już nie rusza.
+                    assert_eq!(s.przewiniecie_z_narzedziami(i, cel, WYS), cel);
+                }
+            }
+        }
+    }
+
     #[test]
     fn pionowe_i_poziome_maja_te_sama_wielkosc() {
         for (wielkosc, dlugi) in [(3, 581.0), (4, 429.0), (5, 338.0), (7, 233.0)] {
@@ -685,22 +805,22 @@ mod testy {
         }
         assert_ne!(przewiniecie, nowe);
         // Przepisane odcinki są takie same jak policzone od nowa, także po skróceniu listy.
-        assert!(przed.odswiezona(&znane, SZER, WYS, 3, 0.0).wyglada_jak(&po));
-        assert!(po.odswiezona(&znane[..1000], SZER, WYS, 3, 0.0).wyglada_jak(&Siatka::nowa(&znane[..1000], SZER, WYS, 3)));
-        assert!(po.odswiezona(&znane, SZER, WYS, 4, 0.0).wyglada_jak(&Siatka::nowa(&znane, SZER, WYS, 4)));
+        assert!(przed.odswiezona(&znane, &[], SZER, WYS, 3, 0.0).wyglada_jak(&po));
+        assert!(po.odswiezona(&znane[..1000], &[], SZER, WYS, 3, 0.0).wyglada_jak(&Siatka::nowa(&znane[..1000], SZER, WYS, 3)));
+        assert!(po.odswiezona(&znane, &[], SZER, WYS, 4, 0.0).wyglada_jak(&Siatka::nowa(&znane, SZER, WYS, 4)));
     }
 
     #[test]
     fn foldery_nad_zdjeciami_tylko_je_obnizaja() {
         let p = mieszanka(400);
-        let (bez, z) = (Siatka::nowa(&p, SZER, WYS, 3), Siatka::default().odswiezona(&p, SZER, WYS, 3, 500.0));
+        let (bez, z) = (Siatka::nowa(&p, SZER, WYS, 3), Siatka::default().odswiezona(&p, &[], SZER, WYS, 3, 500.0));
         for i in 0..p.len() {
             assert_eq!(z.pole(i), Prostokat { y: bez.pole(i).y + 500.0, ..bez.pole(i) });
         }
         // Folder na górze zniknął albo doszedł: odcinki przepisane, tylko niżej.
-        assert!(bez.odswiezona(&p, SZER, WYS, 3, 500.0).wyglada_jak(&z));
+        assert!(bez.odswiezona(&p, &[], SZER, WYS, 3, 500.0).wyglada_jak(&z));
         // Sam folder z podfolderami, bez zdjęć.
-        let puste = Siatka::default().odswiezona(&[], SZER, WYS, 3, 2000.0);
+        let puste = Siatka::default().odswiezona(&[], &[], SZER, WYS, 3, 2000.0);
         assert_eq!((puste.najdalej(WYS), puste.kotwica(300.0)), (2000.0 + ODSTEP - WYS, None));
     }
 
@@ -744,23 +864,51 @@ mod testy {
     }
 
     #[test]
-    fn rog_nie_zabiera_przyciskow_ani_calego_sasiada() {
+    fn rog_nie_zabiera_calego_sasiada() {
         let caly = Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 1.0 };
         let s = Siatka::nowa(&mieszanka(300), SZER, WYS, 7);
         for i in 0..s.ile() {
-            let (p, b) = (s.pole(i), s.przyciski(i));
-            let rog = |x, y| s.rog(i, p, caly, x, y);
-            for x in [b.x, b.x + b.szer - 1.0] {
-                for y in [b.y, b.y + b.wys - 1.0] {
-                    assert_eq!(rog(x, y), None, "{i}");
-                }
-            }
+            let p = s.pole(i);
             // Dokładnie w wierzchołku i po obu jego stronach.
             for d in [-12.0, 0.0, 30.0] {
-                assert_eq!(rog(p.x + d, p.y + d), Some(Uchwyt::Rog { prawy: false, dolny: false }), "{i} {d}");
+                assert_eq!(rog(p, caly, p.x + d, p.y + d), Some(Uchwyt::Rog { prawy: false, dolny: false }), "{i} {d}");
             }
-            assert_eq!(rog(p.x - ODSTEP - 10.0, p.y), None);
-            assert_eq!(rog(p.x + p.szer / 2.0, p.y + p.wys / 2.0), None);
+            assert_eq!(rog(p, caly, p.x - ODSTEP - 10.0, p.y), None);
+            assert_eq!(rog(p, caly, p.x + p.szer / 2.0, p.y + p.wys / 2.0), None);
+        }
+    }
+
+    #[test]
+    fn grupy_maja_nazwy_i_nie_mieszaja_zdjec() {
+        let p = mieszanka(700);
+        // Grupa z jednym zdjęciem, dłuższa niż odcinek i zwykła.
+        let grupy = [0, 1, 400];
+        for wielkosc in WIELKOSCI {
+            let s = Siatka::default().odswiezona(&p, &grupy, SZER, WYS, wielkosc, 0.0);
+            let nazwy: Vec<_> = s.nazwy_grup(0.0, s.wysokosc()).collect();
+            assert_eq!(nazwy.iter().map(|(nr, _)| *nr).collect::<Vec<_>>(), [0, 1, 2]);
+            for (&(nr, nazwa), &od) in nazwy.iter().zip(&grupy) {
+                // Wszystko z poprzedniej grupy kończy się nad nazwą, a następna zaczyna się pod nią.
+                assert!((0..od).all(|i| s.pasek(i).y + PASEK + ODSTEP <= nazwa.y), "{wielkosc} {nr}");
+                assert_eq!(s.pole(od).y, nazwa.y + NAGLOWEK_GRUPY);
+                assert_eq!(s.traf(nazwa.x + 5.0, nazwa.y + 5.0), None);
+            }
+            // Na ekranie widać tylko nazwy, które się na nim mieszczą.
+            let y = nazwy[2].1.y;
+            assert_eq!(s.nazwy_grup(y + NAGLOWEK_GRUPY, WYS).count(), 0);
+            assert_eq!(s.nazwy_grup(y + 10.0, WYS).map(|(nr, _)| nr).collect::<Vec<_>>(), [2]);
+
+            // Poznanie proporcji w ostatniej grupie nie rusza poprzednich, a wynik jest taki sam
+            // jak policzony od nowa.
+            let mut inne = p.clone();
+            inne[650] = 2.0;
+            let nowa = s.odswiezona(&inne, &grupy, SZER, WYS, wielkosc, 0.0);
+            assert!(nowa.wyglada_jak(&Siatka::default().odswiezona(&inne, &grupy, SZER, WYS, wielkosc, 0.0)));
+            assert!((0..400).all(|i| nowa.pole(i) == s.pole(i)));
+            // Inny podział tych samych zdjęć układa je od nowa.
+            let podzial = [0, 300];
+            let inaczej = s.odswiezona(&p, &podzial, SZER, WYS, wielkosc, 0.0);
+            assert!(inaczej.wyglada_jak(&Siatka::default().odswiezona(&p, &podzial, SZER, WYS, wielkosc, 0.0)));
         }
     }
 }

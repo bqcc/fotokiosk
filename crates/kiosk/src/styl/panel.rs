@@ -1,9 +1,9 @@
 //! Styl „Panel”: jasny układ jak w dobrych programach biurowych. Po lewej praca, po prawej
 //! kolumna z zamówieniem i ceną, którą można schować. Niebieskie przejście mają „Dalej” i to, co wybrane.
 
-use super::{Kapsula, Karta, Skorka, Stan, cien, cien_wewnatrz, przejscie};
+use super::{Karta, Narzedzia, Skorka, Stan, cien, cien_wewnatrz, przejscie};
 use crate::{
-    aplikacja::{Kiosk, Sortowanie},
+    aplikacja::{Ekran, Kiosk, Sortowanie},
     czesci::*,
     ekrany::{NOSNIKI, ikona_nosnika, opis_nosnika, sztuk},
     formaty::{WYSOKOSC_ODBITEK, WidokFormatow},
@@ -11,12 +11,14 @@ use crate::{
     motyw::*,
 };
 use gpui::{
-    AnyElement, Background, Context, Div, FontWeight, ImageFormat, ObjectFit, SharedString, Stateful, Window, div, img, prelude::*,
-    px, rgb, rgba,
+    AnyElement, Background, Bounds, ContentMask, Context, Corners, Div, FontWeight, ImageFormat, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
+    point, prelude::*, px, rgb, rgba,
 };
 use rdzen::{
+    kadr::Kadrowanie,
     produkty::Kanal,
-    wybor::{NAJWIECEJ_FORMATOW, Suma, odmien},
+    siatka::Narzedzie,
+    wybor::{NAJWIECEJ_FORMATOW, Suma, ZdjecieId, odmien},
 };
 use std::sync::{Arc, LazyLock};
 
@@ -73,16 +75,23 @@ pub const DYMEK: (u32, u32) = (TEKST, 0xFFFFFF);
 pub const TECZKA: u32 = 0xFFFFFFFF;
 pub const TECZKA_WCISNIETA: u32 = 0xD9E1ECFF;
 pub const ROG_ZDJECIA: f32 = 8.0;
-pub const KARTA: Karta = Karta { promien: 14.0, wybrana: (WYBRANE_JASNE, WYBRANE), aktywna: (WYBRANE, WYBRANE) };
-pub const KAPSULA: Kapsula = Kapsula {
-    tlo: 0xFFFFFF,
-    obrys: 0xFFFFFF,
-    tekst: TEKST,
-    drugi: TEKST_DRUGI,
+pub const KARTA: Karta =
+    Karta { promien: 14.0, wybrana: (WYBRANE_JASNE, WYBRANE, 4.0), aktywna: (0xB9CFF3, WYBRANE, 6.0) };
+pub const NARZEDZIA: Narzedzia = Narzedzia {
     minus: (WYBRANE_JASNE, WYBRANE),
     plus: (WYBRANE, 0xFFFFFF),
     wcisniety: (WYBRANE_WCISNIETE, 0xFFFFFF),
+    nieczynny: 0x6B7688,
 };
+/// Cienie na liście: kolor z kryciem, przesunięcie w dół i rozmycie.
+pub const CIEN_ZDJECIA: (u32, f32, f32) = (0x0B122038, 3.0, 8.0);
+pub const CIEN_NARZEDZI: (u32, f32, f32) = (0x0B122052, 8.0, 24.0);
+/// Linia obok nazwy miesiąca.
+pub const LINIA_GRUPY: u32 = 0xC3CBD8FF;
+/// Tło pod zdjęciem na pełnym ekranie. Ciemne, żeby było widać także białe paski.
+const TLO_POWIEKSZENIA: u32 = 0x18212F;
+/// Cień, który nagłówek, stopka i kolumna rzucają na pole pracy.
+const CIEN_SASIADA: u32 = 0x0B122047;
 /// Tło, znak i obwódka.
 pub const PTASZEK_ZDJECIA: (u32, u32, u32) = (WYBRANE, 0xFFFFFF, 0xFFFFFF);
 
@@ -237,15 +246,43 @@ fn gora(tytul: &'static str, pod_tytulem: String) -> Div {
     div().flex().flex_none().items_center().gap(px(32.0)).h(px(GORA)).pl(px(32.0)).pr(px(BRZEG)).child(tytul)
 }
 
+/// Cienie sąsiednich części ekranu. Leżą nad zawartością pola, a palca nie zatrzymują.
+fn cien_sasiadow(gora: bool, dol: bool, prawo: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |pole, _, window, _| {
+            let zapas = px(80.0);
+            let (x1, y1, x2, y2) = (pole.left(), pole.top(), pole.right(), pole.bottom());
+            // Sam prostokąt leży tuż za krawędzią pola, więc widać tylko jego cień.
+            let sasiedzi = [
+                (gora, point(x1 - zapas, y1 - zapas), point(x2 + zapas, y1), (0.0, 3.0)),
+                (dol, point(x1 - zapas, y2), point(x2 + zapas, y2 + zapas), (0.0, -3.0)),
+                (prawo, point(x2, y1 - zapas), point(x2 + zapas, y2 + zapas), (-3.0, 0.0)),
+            ];
+            window.with_content_mask(Some(ContentMask { bounds: pole }), |window| {
+                for (_, od, do_, (dx, dy)) in sasiedzi.into_iter().filter(|s| s.0) {
+                    let mut c = cien(CIEN_SASIADA, 0.0, 16.0);
+                    c.offset = point(px(dx), px(dy));
+                    window.paint_drop_shadows(Bounds::from_corners(od, do_), Corners::default(), &[c]);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn spokojnie(napis: impl Into<SharedString>) -> Div {
     div().line_height(px(34.0)).text_color(rgb(TEKST_DRUGI)).child(napis.into())
 }
 
 impl Kiosk {
-    /// Pole pracy ze stopką i zamówienie: `prawa` to kolumna z boku albo, gdy klient ją schował,
-    /// prawy koniec stopki. „Dalej” i miejsce Trybu Łatwego w obu układach stoją tak samo.
+    /// Nagłówek, pole pracy ze stopką i zamówienie: `prawa` to kolumna z boku albo, gdy klient
+    /// ją schował, prawy koniec stopki. „Dalej” i miejsce Trybu Łatwego w obu układach stoją
+    /// tak samo.
     fn uklad(
         &self,
+        gora: Div,
         praca: Div,
         wroc: Przycisk,
         (znak, wskazowka): (&'static str, impl Into<SharedString>),
@@ -264,6 +301,8 @@ impl Kiosk {
             .child(wroc)
             .child(podpowiedz(znak, wskazowka, self.uwaga).flex_1())
             .child(div().flex_none().w(px(MIEJSCE_TRYBU_LATWEGO)));
+        let praca = praca.relative().flex_1().min_h_0().flex().flex_col().child(cien_sasiadow(true, true, false));
+        let praca = div().flex_1().min_h_0().flex().flex_col().child(gora.flex_none()).child(praca);
         if !self.zamowienie {
             // Szerokości takie, żeby nic w stopce nie drgnęło, gdy kolumna znika.
             let prawa = prawa
@@ -278,7 +317,7 @@ impl Kiosk {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(praca.flex_1().min_h_0().flex().flex_col())
+                .child(praca)
                 .child(stopka.child(prawa))
                 .into_any_element();
         }
@@ -287,12 +326,14 @@ impl Kiosk {
             .flex()
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(praca.flex_1().min_h_0().flex().flex_col())
-                    .child(stopka),
+                    .child(praca)
+                    .child(stopka)
+                    .child(cien_sasiadow(false, false, true)),
             )
             .child(
                 prawa
@@ -340,7 +381,7 @@ impl Kiosk {
     }
 
     /// Wybrany papier w kolumnie zamówienia. `drugi`: kolor mniejszego napisu.
-    fn pozycja(&self, id: SharedString, kanal: Kanal, opis: String, drugi: u32) -> Stateful<Div> {
+    fn wiersz_zamowienia(&self, id: SharedString, kanal: Kanal, opis: String, drugi: u32) -> Stateful<Div> {
         div().id(id).relative().flex().items_center().gap(px(14.0)).min_h(px(88.0)).pl(px(16.0)).rounded(px(PROMIEN)).child(
             div()
                 .flex_1()
@@ -478,7 +519,7 @@ impl Kiosk {
             .child(div().flex_1())
             .child(self.zakladki_widoku(cx))
             .children(self.przycisk_zamowienie(cx));
-        let praca = div().child(gora).children(self.klopot_z_nosnikiem().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))));
+        let praca = div().children(self.klopot_z_nosnikiem().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))));
         let praca = if self.widok_formatow == WidokFormatow::Lista {
             let (naglowki, wiersze) = self.tabela_formatow(91.0, cx);
             praca.child(
@@ -515,13 +556,13 @@ impl Kiosk {
                 _ => (ikony::PTASZEK, self.nazwy_wybranych().join("  +  ")),
             };
             let dalej = div().child(self.przycisk_do_zdjec(cx).rozciagniety());
-            return self.uklad(praca, self.przycisk_zakoncz(cx), wskazowka, dalej);
+            return self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, dalej);
         }
         let zostalo = NAJWIECEJ_FORMATOW - self.formaty.len();
         let naglowek = self.naglowek_zamowienia("Zamówienie", cx);
         let pozycje = self.formaty.iter().map(|&kanal| {
             let opis = format!("{} za sztukę", self.produkt(kanal).cena);
-            self.pozycja(format!("wybrany{kanal}").into(), kanal, opis, TEKST_DRUGI)
+            self.wiersz_zamowienia(format!("wybrany{kanal}").into(), kanal, opis, TEKST_DRUGI)
                 .pr(px(10.0))
                 .border_1()
                 .border_color(rgba(LINIA))
@@ -558,7 +599,7 @@ impl Kiosk {
             _ if za_duzo => (ikony::INFORMACJA, ZA_DUZO_PAPIEROW),
             _ => (ikony::PTASZEK, "Gotowe. Naciśnij Dalej, żeby zaznaczyć zdjęcia"),
         };
-        self.uklad(praca, self.przycisk_zakoncz(cx), wskazowka, kolumna)
+        self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, kolumna)
     }
 
     /// Wybrane papiery. Gdy jest ich kilka, dotknięcie wskazuje, na który idą następne zdjęcia.
@@ -574,7 +615,7 @@ impl Kiosk {
             let id: SharedString = format!("f{kanal}").into();
             let wybrana = i == self.format;
             let drugi = if kilka && wybrana { BIALE } else { TEKST_DRUGI };
-            let pozycja = self.pozycja(id.clone(), kanal, opis, drugi);
+            let pozycja = self.wiersz_zamowienia(id.clone(), kanal, opis, drugi);
             if !kilka {
                 return pozycja.pr(px(16.0)).border_1().border_color(rgba(LINIA)).bg(rgb(TLO));
             }
@@ -627,7 +668,15 @@ impl Kiosk {
         let widoczne = self.klatka(window, cx);
         let suma = self.wybor.suma(&self.wybrane_produkty());
         let gora = gora("Zaznacz zdjęcia", self.pod_tytulem(2))
-            .child(self.zakladki_kolejnosci(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(self.zakladki_kolejnosci(cx))
+                    .children(self.przycisk_filtru(cx)),
+            )
             .child(div().flex_1())
             .child(div().text_color(rgb(TEKST_DRUGI)).child("Wielkość zdjęć"))
             .child(self.przyciski_wielkosci(64.0, cx))
@@ -646,6 +695,33 @@ impl Kiosk {
                 .child(self.sciezka(cx))
                 .children(self.przycisk_folder_wyzej(cx))
         });
+        let zakres = (self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(16.0))
+                .h(px(80.0))
+                .pl(px(32.0))
+                .pr(px(BRZEG))
+                .border_t_1()
+                .border_color(rgba(LINIA))
+                .child(ikona(ikony::FILTR, 30.0, ZNAK))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Tylko zdjęcia {}", self.filtr.opis_zakresu())),
+                )
+                .child(
+                    Przycisk::nowy("wszystkie-daty", "Pokaż wszystkie", Wyglad::Zwykly)
+                        .ikona_przed(ikony::KRZYZYK)
+                        .wysokosc(64.0)
+                        .klik(cx.listener(|k, _, _, cx| k.pokaz_wszystkie_daty(cx))),
+                )
+        });
         // Bez kolumny papier zmienia się tutaj. Przy jednym nie ma czego wybierać.
         let papiery = (!self.zamowienie && self.formaty.len() > 1).then(|| {
             div()
@@ -660,17 +736,15 @@ impl Kiosk {
                 .child(div().flex_none().text_color(rgb(TEKST_DRUGI)).child("Zaznaczasz na"))
                 .child(self.zakladki_formatow(cx))
         });
+        let gora = div()
+            .bg(rgb(BIALE))
+            .border_b_1()
+            .border_color(rgba(LINIA))
+            .child(gora)
+            .children(papiery)
+            .children(foldery)
+            .children(zakres);
         let praca = div()
-            .child(
-                div()
-                    .flex_none()
-                    .bg(rgb(BIALE))
-                    .border_b_1()
-                    .border_color(rgba(LINIA))
-                    .child(gora)
-                    .children(papiery)
-                    .children(foldery),
-            )
             .children(self.komunikat().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
             .child(
                 div()
@@ -702,14 +776,87 @@ impl Kiosk {
                         .child(sztuk(suma.sztuki)),
                 );
             let prawa = div().child(cena).child(self.przycisk_podsumowania(&suma, cx));
-            return self.uklad(praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), prawa);
+            return self.uklad(gora, praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), prawa);
         }
         let kolumna = div()
             .child(kroki(1))
             .child(self.papiery_zamowienia(cx))
             .child(self.razem(&suma))
             .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_podsumowania(&suma, cx).rozciagniety()));
-        self.uklad(praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), kolumna)
+        self.uklad(gora, praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), kolumna)
+    }
+
+    /// Jedno zdjęcie na cały ekran. „Gotowe” stoi tam, gdzie na liście „Dalej”.
+    pub fn powiekszenie(&mut self, id: ZdjecieId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.klatka_powiekszenia(id, window, cx);
+        let pozycja = self.pozycja(id).copied();
+        let pelny = pozycja.is_some_and(|p| p.pelny);
+        let zmienione = pozycja.is_some_and(|p| p.kadrowanie() != Kadrowanie::Cale);
+        let (znak, wskazowka) = if pelny {
+            (ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami")
+        } else {
+            (ikony::RUCH, "Przesuń ramkę palcem. Złap ją za róg, żeby zmienić wielkość")
+        };
+        let narzedzie = |id: &'static str, napis: &'static str, znak, wyglad, co, cx: &mut Context<Self>| {
+            Przycisk::nowy(id, napis, wyglad)
+                .ikona_przed(znak)
+                .wysokosc(GLOWNY_PRZYCISK)
+                .pismo(TRESC)
+                .klik(cx.listener(move |k, _, _, cx| k.uzyj_na_aktywnym(co, cx)))
+        };
+        let (znak_pelnego, wyglad_pelnego) =
+            if pelny { (ikony::PTASZEK, Wyglad::Glowny) } else { (ikony::PELNY_KADR, Wyglad::Zwykly) };
+        let stopka = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(ODSTEP_STOPKI))
+            .h(px(STOPKA))
+            .px(px(BRZEG))
+            .bg(rgb(BIALE))
+            .child(
+                narzedzie("powiekszenie-pelny", "Pełny kadr", znak_pelnego, wyglad_pelnego, Narzedzie::PelnyKadr, cx)
+                    .szerokosc(230.0),
+            )
+            .child(
+                narzedzie("powiekszenie-reset", "Reset", ikony::RESET, Wyglad::Zwykly, Narzedzie::Reset, cx)
+                    .szerokosc(170.0)
+                    .wylaczony(!zmienione),
+            )
+            .child(podpowiedz(znak, wskazowka, false).flex_1())
+            .child(
+                div().flex_none().text_color(rgb(TEKST_DRUGI)).child(format!("Papier {}", self.produkt(self.kanal()).nazwa())),
+            )
+            .child(
+                div().flex().flex_none().w(px(KOLUMNA - BRZEG)).pl(px(BRZEG)).child(
+                    Przycisk::nowy("powiekszenie-gotowe", "Gotowe", Wyglad::Glowny)
+                        .ikona_przed(ikony::PTASZEK)
+                        .rozciagniety()
+                        .klik(cx.listener(|k, _, _, cx| k.przejdz(Ekran::Zdjecia, cx))),
+                ),
+            );
+        let wczytuje = self.miejsce_powiekszenia(id).is_none();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(TLO_POWIEKSZENIA))
+            .children(self.klopot_z_nosnikiem().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .children(wczytuje.then(|| div().text_size(px(DUZE)).text_color(rgb(BIALE)).child("Wczytuję zdjęcie…")))
+                    .child(self.powiekszone_zdjecie(id))
+                    .child(self.wejscie(self.pole_powiekszenia.clone(), cx)),
+            )
+            .child(stopka)
+            .into_any_element()
     }
 }
 

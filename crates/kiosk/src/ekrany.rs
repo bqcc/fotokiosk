@@ -7,6 +7,7 @@ use crate::{
     czesci::*,
     dotyk::Faza,
     ikony::{self, ikona},
+    kafelki::Podpis,
     motyw::*,
     styl::{self, Stan},
 };
@@ -17,16 +18,12 @@ use gpui::{
 };
 use nosniki::{Nosnik, Rodzaj};
 use rdzen::{
+    daty,
     foldery::{Okruszek, okruszki},
     siatka::WIELKOSCI,
     wybor::{Suma, ZdjecieId, odmien},
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
-
-const MIESIACE: [&str; 12] = [
-    "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października",
-    "listopada", "grudnia",
-];
 
 pub fn zdjec(ile: usize) -> String {
     odmien(ile as u64, "zdjęcie", "zdjęcia", "zdjęć")
@@ -46,6 +43,13 @@ impl Render for Kiosk {
             Ekran::Start => self.start(window, cx),
             Ekran::Format => self.wybor_formatu(window, cx),
             Ekran::Zdjecia => self.lista_zdjec(window, cx),
+            Ekran::Powiekszenie => match self.aktywne() {
+                Some(id) => self.powiekszenie(id, window, cx),
+                None => {
+                    self.ekran = Ekran::Zdjecia;
+                    self.lista_zdjec(window, cx)
+                }
+            },
         };
         div()
             .relative()
@@ -55,7 +59,7 @@ impl Render for Kiosk {
             .text_size(px(TRESC))
             .font_family(CZCIONKA)
             .child(ekran)
-            .children(self.okno.map(|o| self.okno_pytania(o, cx)))
+            .children(self.okno.map(|o| self.nakladka(o, cx)))
             .children(self.pomiar.is_some().then(|| {
                 let kiosk = cx.entity();
                 canvas(
@@ -121,8 +125,18 @@ impl Kiosk {
                 .on_click(cx.listener(move |k, _, _, cx| k.ustaw_sortowanie(s, cx)))
         };
         styl::grupa()
-            .child(sort("najnowsze", ikony::KALENDARZ, "Najnowsze", Sortowanie::Najnowsze, cx))
+            .child(sort("wg-daty", ikony::KALENDARZ, "Wg daty", Sortowanie::Data, cx))
             .child(sort("foldery", ikony::FOLDER, "Foldery", Sortowanie::Foldery, cx))
+    }
+
+    /// Kolejność i zakres dat. W folderach nie ma czego filtrować.
+    pub fn przycisk_filtru(&self, cx: &mut Context<Self>) -> Option<Przycisk> {
+        (self.sortowanie == Sortowanie::Data).then(|| {
+            Przycisk::nowy("filtruj", "Filtruj", Wyglad::Zwykly)
+                .ikona_przed(ikony::FILTR)
+                .wysokosc(64.0)
+                .klik(cx.listener(|k, _, _, cx| k.otworz_filtr(cx)))
+        })
     }
 
     pub fn przyciski_wielkosci(&self, wysokosc: f32, cx: &mut Context<Self>) -> Div {
@@ -233,7 +247,14 @@ impl Kiosk {
     // ---- napisy
 
     pub fn ile_zdjec(&self) -> String {
-        if self.lista_gotowa { zdjec(self.zdjecia.len()) } else { format!("szukam: {}", self.zdjecia.len()) }
+        let wszystkie = self.zdjecia.len();
+        if !self.lista_gotowa {
+            format!("szukam: {wszystkie}")
+        } else if self.ekran == Ekran::Zdjecia && self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres() {
+            format!("{} z {wszystkie} {}", self.kolejnosc.len(), if wszystkie == 1 { "zdjęcia" } else { "zdjęć" })
+        } else {
+            zdjec(wszystkie)
+        }
     }
 
     /// Ostatnie słowo o liczbie: „3 zdjęcia, 5 sztuk”.
@@ -244,7 +265,8 @@ impl Kiosk {
     /// Co klient może teraz zrobić na liście zdjęć.
     pub fn wskazowka_zdjec(&self, suma: &Suma) -> (&'static str, &'static str) {
         let pusto = suma.sztuki == 0;
-        let ramka = self.aktywne.is_some_and(|id| self.kadr(id).is_some());
+        let ramka = self.aktywne().is_some_and(|id| self.kadr(id).is_some());
+        let pelny = self.aktywne().and_then(|id| self.pozycja(id)).is_some_and(|p| p.pelny);
         let sa_foldery = !self.zawartosc.foldery.is_empty();
         if self.kolejnosc.is_empty() && sa_foldery {
             (ikony::FOLDER, "Dotknij folderu, żeby zobaczyć, co w nim jest")
@@ -258,6 +280,8 @@ impl Kiosk {
             (ikony::PALEC, "Dotknij zdjęcia, które chcesz wydrukować")
         } else if ramka {
             (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr")
+        } else if pelny {
+            (ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami")
         } else {
             (ikony::PALEC, "Dotknij następnego zdjęcia albo naciśnij Dalej")
         }
@@ -287,20 +311,21 @@ impl Kiosk {
         })
     }
 
-    /// Data zdjęcia, a w folderze nazwa pliku. `dlugi`: jest miejsce na miesiąc słowem.
-    pub fn podpis(&self, id: ZdjecieId, dlugi: bool) -> String {
-        let plik = &self.zdjecia[id as usize];
+    /// Data i nazwa pliku, a w folderze sama nazwa.
+    pub fn podpis(&self, id: ZdjecieId) -> Podpis {
+        let data = (self.sortowanie == Sortowanie::Data).then(|| self.dzien(id)).flatten();
+        Podpis { data: data.map(|d| daty::krotko(d).into()), nazwa: self.nazwa_pliku(id).into() }
+    }
+
+    fn nazwa_pliku(&self, id: ZdjecieId) -> String {
+        self.zdjecia[id as usize].sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Dokąd dojechał suwak: pełna data albo nazwa pliku.
+    fn dymek(&self, id: ZdjecieId) -> String {
         match self.sortowanie {
-            Sortowanie::Najnowsze => match nosniki::dzien(plik.zmieniony) {
-                Some((rok, miesiac, dzien)) if dlugi && (1..=12).contains(&miesiac) => {
-                    format!("{dzien} {} {rok}", MIESIACE[miesiac as usize - 1])
-                }
-                Some((rok, miesiac, dzien)) => format!("{dzien}.{miesiac:02}.{rok}"),
-                None => String::new(),
-            },
-            Sortowanie::Foldery => {
-                plik.sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            }
+            Sortowanie::Data => self.dzien(id).map(daty::slownie).unwrap_or_default(),
+            Sortowanie::Foldery => self.nazwa_pliku(id),
         }
     }
 
@@ -321,7 +346,13 @@ impl Kiosk {
     }
 
     fn pusta_lista(&self) -> Div {
-        let tekst = if self.lista_gotowa { "Nie ma tu zdjęć do pokazania" } else { "Szukam zdjęć…" };
+        let tekst = if !self.lista_gotowa {
+            "Szukam zdjęć…"
+        } else if self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres() {
+            "Nie ma zdjęć z tych dni"
+        } else {
+            "Nie ma tu zdjęć do pokazania"
+        };
         div()
             .absolute()
             .inset_0()
@@ -384,7 +415,7 @@ impl Kiosk {
         // W trakcie jazdy przez tysiące zdjęć widać, dokąd się dojechało.
         let wsrod_zdjec = self.przewiniecie >= self.kafle.wysokosc();
         let wskazane = self.kolejnosc.get(wskazane).filter(|_| przewija && wsrod_zdjec);
-        let podpis = wskazane.map(|&id| self.podpis(id, true));
+        let podpis = wskazane.map(|&id| self.dymek(id));
         Some(
             div()
                 .absolute()
@@ -441,13 +472,40 @@ impl Kiosk {
 
     // ---- pytania
 
-    fn okno_pytania(&self, okno: Okno, cx: &mut Context<Self>) -> AnyElement {
+    /// Okno nad przyciemnionym ekranem.
+    fn nakladka(&self, okno: Okno, cx: &mut Context<Self>) -> AnyElement {
+        let karta = match okno {
+            Okno::Filtr => self.okno_filtru(cx),
+            Okno::Sztuki => self.okno_sztuk(cx),
+            _ => self.okno_pytania(okno, cx),
+        };
+        // Krótkie pojawienie się: widać, że to nowe okno nad ekranem, a nie inny ekran.
+        let wejscie = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(styl::ZASLONA))
+            .child(
+                // Przyciski spod okna nie mogą reagować na palec.
+                canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0(),
+            )
+            .child(karta.with_animation(("okno", okno as usize), wejscie, |karta, t| {
+                karta.opacity(t).mt(px((1.0 - t) * 48.0))
+            }))
+            .into_any_element()
+    }
+
+    fn okno_pytania(&self, okno: Okno, cx: &mut Context<Self>) -> Div {
         let p = self.pytanie(okno);
         let (tlo_znaku, kolor_znaku) = match p.dalej {
             Some((_, Wyglad::Grozny)) => (CZERWONY_JASNY, CZERWONY),
             _ => (styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT),
         };
-        let karta = styl::arkusz()
+        styl::arkusz()
             .w(px(960.0))
             .p(px(48.0))
             .flex()
@@ -525,25 +583,7 @@ impl Kiosk {
                             .rozciagniety()
                             .klik(cx.listener(|k, _, window, cx| k.okno_dalej(window, cx)))
                     })),
-            );
-        // Krótkie pojawienie się: widać, że to nowe okno nad ekranem, a nie inny ekran.
-        let wejscie = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(styl::ZASLONA))
-            .child(
-                // Przyciski spod pytania nie mogą reagować na palec.
-                canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0(),
             )
-            .child(karta.with_animation(("okno", okno as usize), wejscie, |karta, t| {
-                karta.opacity(t).mt(px((1.0 - t) * 48.0))
-            }))
-            .into_any_element()
     }
 
     fn pytanie(&self, okno: Okno) -> Pytanie {
@@ -629,6 +669,7 @@ impl Kiosk {
                 dalej: Some(("Zakończ", Wyglad::Dalej)),
             },
             Okno::NieWyslano => self.niepowodzenie(),
+            Okno::Filtr | Okno::Sztuki => unreachable!("mają własny wygląd"),
         }
     }
 

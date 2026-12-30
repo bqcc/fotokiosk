@@ -6,7 +6,7 @@
 //!
 //! Czas podaje wołający, w sekundach, więc całość da się sprawdzić bez ekranu.
 
-use crate::kadr::Uchwyt;
+use crate::{kadr::Uchwyt, siatka::Narzedzie};
 use std::collections::VecDeque;
 
 /// Tyle pikseli palec może drgnąć i nadal jest to stuknięcie (ok. 3 mm na kiosku).
@@ -27,7 +27,8 @@ pub enum Cel {
     Tlo,
     /// `ramka` mówi, za co palec złapałby kadr. `None` dla niezaznaczonego.
     Zdjecie { nr: usize, aktywne: bool, ramka: Option<Uchwyt> },
-    Przycisk { nr: usize, zmiana: i32 },
+    /// Przycisk pod aktywnym zdjęciem.
+    Przycisk { nr: usize, co: Narzedzie },
     /// Coś, co można tylko stuknąć: folder nad zdjęciami albo odbitka na podglądzie rzeczywistym.
     Kafelek(usize),
     Suwak,
@@ -327,7 +328,7 @@ mod testy {
 
     #[test]
     fn ruch_po_nieaktywnym_zdjeciu_przewija_bez_straty_drogi() {
-        for cel in [Cel::Tlo, NIEZAZNACZONE, ZAZNACZONE, Cel::Przycisk { nr: 3, zmiana: 1 }] {
+        for cel in [Cel::Tlo, NIEZAZNACZONE, ZAZNACZONE, Cel::Przycisk { nr: 3, co: Narzedzie::Wiecej }] {
             let mut g = Gesty::default();
             g.nacisk(1, 100.0, 500.0, 0.0, cel, true);
             let mut s = Vec::new();

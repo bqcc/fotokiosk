@@ -11,6 +11,7 @@ pub use druk::{Odbitka, Wydruk, do_druku};
 use fast_image_resize as fir;
 use image::{ImageDecoder, metadata::Orientation};
 use jiff::civil::DateTime;
+use rdzen::kadr::Obrot;
 use std::{
     fmt,
     fs::File,
@@ -28,6 +29,26 @@ pub struct Podglad {
     pub bgra: Vec<u8>,
     /// Wymiary oryginału po obrocie.
     pub oryginal: (u32, u32),
+}
+
+impl Podglad {
+    /// Podgląd obrócony tak, jak chce klient. Wymiary oryginału zostają sprzed tego obrotu.
+    pub fn obrocony(self, obrot: Obrot) -> Self {
+        let (szer, wys, bgra) = obroc(self.szer, self.wys, self.bgra, obrot);
+        Self { szer, wys, bgra, ..self }
+    }
+}
+
+/// Obraca piksele, po cztery bajty każdy. Zwraca nową szerokość, wysokość i piksele.
+pub fn obroc(szer: u32, wys: u32, piksele: Vec<u8>, obrot: Obrot) -> (u32, u32, Vec<u8>) {
+    let obrot = match obrot.cwiartki() {
+        0 => Orientation::NoTransforms,
+        1 => Orientation::Rotate90,
+        2 => Orientation::Rotate180,
+        _ => Orientation::Rotate270,
+    };
+    let Obraz { szer, wys, piksele } = Obraz { szer, wys, piksele }.obrocony(obrot);
+    (szer, wys, piksele)
 }
 
 #[derive(Debug)]
@@ -381,6 +402,19 @@ impl Obraz {
             })
             .copied()
             .collect();
+        Self { szer, wys, piksele }
+    }
+
+    /// Zdjęcie pośrodku białej kartki. Kartka nie może być mniejsza od zdjęcia.
+    fn na_kartce(self, (szer, wys): (u32, u32)) -> Self {
+        let (szer, wys) = (szer.max(self.szer), wys.max(self.wys));
+        let mut piksele = vec![255; (szer * wys * 4) as usize];
+        let (x, y) = (((szer - self.szer) / 2) as usize, ((wys - self.wys) / 2) as usize);
+        let dlugosc = self.szer as usize * 4;
+        for (nr, wiersz) in self.piksele.chunks_exact(dlugosc).enumerate() {
+            let od = ((y + nr) * szer as usize + x) * 4;
+            piksele[od..od + dlugosc].copy_from_slice(wiersz);
+        }
         Self { szer, wys, piksele }
     }
 

@@ -1,5 +1,5 @@
 ﻿# Cała droga zlecenia na jednym komputerze, bez kiosku, bez prawdziwej maszyny i bez druku:
-# nasz serwer na porcie próbnym, trzy zlecenia i udawana maszyna z paczki, która je odbiera i sprawdza.
+# nasz serwer na porcie próbnym, cztery zlecenia i udawana maszyna z paczki, która je odbiera i sprawdza.
 param([int]$Port = 10690, [int]$Zdjec = 2005)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
@@ -39,5 +39,5 @@ $ostrzezenia = @(Select-String 'UWAGA|Odrzucono|Pomijam|Nie można' "$dane\Dzien
 $ostrzezenia | ForEach-Object { $_.Line }
 "Odebrane zlecenia: $odebrane, zostało w kolejce: $czeka, ostrzeżeń serwera: $($ostrzezenia.Count)"
 "Pliki: $dane"
-if ($uwagi -or $czeka -or $odebrane -ne 3 -or $ostrzezenia.Count) { throw 'Próba nie przeszła.' }
+if ($uwagi -or $czeka -or $odebrane -ne 4 -or $ostrzezenia.Count) { throw 'Próba nie przeszła.' }
 Write-Host 'Próba przeszła bez uwag.'

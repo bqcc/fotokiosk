@@ -1,5 +1,50 @@
 //! Kadr jako ułamki zdjęcia po obrocie: 0..1 w poziomie i w pionie.
 
+/// Obrót wybrany przez klienta, w prawo co 90 stopni. Liczy się od zdjęcia obróconego już
+/// zgodnie z zapisem aparatu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Obrot(u8);
+
+impl Obrot {
+    pub fn nowy(cwiartki: u8) -> Option<Self> {
+        (cwiartki < 4).then_some(Self(cwiartki))
+    }
+
+    /// Ile razy po 90 stopni w prawo: od 0 do 3.
+    pub fn cwiartki(self) -> u8 {
+        self.0
+    }
+
+    pub fn w_prawo(self) -> Self {
+        Self((self.0 + 1) % 4)
+    }
+
+    /// Ile trzeba jeszcze obrócić zdjęcie, które ma już obrót `zrobiony`.
+    pub fn brakuje_do(self, zrobiony: Self) -> Self {
+        Self((self.0 + 4 - zrobiony.0) % 4)
+    }
+
+    /// Szerokość zamienia się z wysokością.
+    pub fn na_bok(self) -> bool {
+        self.0 % 2 == 1
+    }
+
+    pub fn proporcja(self, zdjecie: f32) -> f32 {
+        if self.na_bok() { 1.0 / zdjecie } else { zdjecie }
+    }
+}
+
+/// Co ma się znaleźć na odbitce.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kadrowanie {
+    /// Klient niczego nie ustawił: wysyłamy całe zdjęcie, a kadruje laborant.
+    #[default]
+    Cale,
+    Wytnij(Kadr),
+    /// Całe zdjęcie na odbitce, z białymi paskami po dwóch stronach.
+    Pelny,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kadr {
     pub x: f32,
@@ -35,6 +80,11 @@ impl Kadr {
             (1.0, proporcja_zdjecia / proporcja_odbitki)
         };
         Self { x: (1.0 - szer) / 2.0, y: (1.0 - wys) / 2.0, szer, wys }
+    }
+
+    /// Ten sam wycinek po obróceniu zdjęcia o 90 stopni w prawo.
+    pub fn w_prawo(self) -> Self {
+        Self { x: (1.0 - self.y - self.wys).max(0.0), y: self.x, szer: self.wys, wys: self.szer }
     }
 
     /// Ruch palca o `dx`, `dy` (ułamki zdjęcia). Ramka zachowuje proporcję
@@ -139,6 +189,26 @@ mod testy {
                 }
             }
         }
+    }
+
+    #[test]
+    fn obrot_zdjecia_zabiera_ze_soba_kadr() {
+        // Lewy górny róg zdjęcia po obrocie w prawo jest prawym górnym.
+        let k = Kadr { x: 0.0, y: 0.0, szer: 0.5, wys: 0.25 };
+        assert_eq!(k.w_prawo(), Kadr { x: 0.75, y: 0.0, szer: 0.25, wys: 0.5 });
+        for zdjecie in [4.0 / 3.0, 0.75, 1.52] {
+            let k = Kadr::domyslny(zdjecie, 1.52).przeciagnij(ROGI[3], -0.2, -0.2);
+            sprawdz(k.w_prawo(), 1.0 / zdjecie, 1.0 / 1.52);
+            let cztery = k.w_prawo().w_prawo().w_prawo().w_prawo();
+            for (a, b) in [(k.x, cztery.x), (k.y, cztery.y), (k.szer, cztery.szer), (k.wys, cztery.wys)] {
+                assert!((a - b).abs() < 1e-6);
+            }
+        }
+        let raz = Obrot::default().w_prawo();
+        assert_eq!((raz.cwiartki(), raz.na_bok(), raz.proporcja(2.0)), (1, true, 0.5));
+        assert_eq!(raz.w_prawo().w_prawo().w_prawo(), Obrot::default());
+        assert_eq!(Obrot::default().brakuje_do(raz).cwiartki(), 3);
+        assert_eq!((Obrot::nowy(3).map(Obrot::cwiartki), Obrot::nowy(4)), (Some(3), None));
     }
 
     #[test]

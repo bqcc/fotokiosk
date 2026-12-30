@@ -45,20 +45,18 @@ pub fn przejscie(kat: f32, od: u32, do_: u32) -> Background {
     linear_gradient(kat, linear_color_stop(rgba(od), 0.0), linear_color_stop(rgba(do_), 1.0))
 }
 
-/// Przyciski − i + pod zaznaczonym zdjęciem. Pary to tło i znak.
-pub struct Kapsula {
-    pub tlo: u32,
-    pub obrys: u32,
-    pub tekst: u32,
-    pub drugi: u32,
+/// Narzędzia pod aktywnym zdjęciem. Pary to tło i znak.
+pub struct Narzedzia {
     pub minus: (u32, u32),
     pub plus: (u32, u32),
     pub wcisniety: (u32, u32),
+    /// Znak i napis narzędzia, które teraz nic nie zmieni.
+    pub nieczynny: u32,
 }
 
 /// Karta pod zaznaczonym zdjęciem. Pary to tło i obrys.
 pub struct Karta {
     pub promien: f32,
-    pub wybrana: (u32, u32),
-    pub aktywna: (u32, u32),
+    pub wybrana: (u32, u32, f32),
+    pub aktywna: (u32, u32, f32),
 }
