@@ -7,7 +7,7 @@ use crate::{
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 use obraz::Odbitka;
 use rdzen::{
-    kadr::{Kadrowanie, Obrot},
+    kadr::Kadrowanie,
     produkty::Kanal,
 };
 use std::{
@@ -37,7 +37,6 @@ pub struct Pozycja {
     pub tiraz: u32,
     pub odbitka: Odbitka,
     pub sztuki: u32,
-    pub obrot: Obrot,
     pub kadr: Kadrowanie,
 }
 
@@ -217,7 +216,7 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
 fn jedno(p: &Pozycja, numer: &str, dane: &[u8], folder: &Path) -> Result<Linia, Blad> {
     let zle = || Blad::Zdjecia(Vec::new());
     // Biblioteka, która wywróci się na dziwnym pliku, nie może wywrócić kiosku.
-    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, p.obrot, p.kadr, p.odbitka)));
+    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, p.kadr, p.odbitka)));
     let wydruk = wydruk.map_err(|_| zle())?.map_err(|_| zle())?;
     let obraz = format!("{}_{numer}_CH{:03}.jpg", p.sztuki, p.kanal);
     pliki::zapisz_na_dysk(&folder.join(&obraz), &wydruk.jpg)
@@ -282,7 +281,6 @@ mod testy {
             tiraz: 55445,
             odbitka: O10X15,
             sztuki,
-            obrot: Obrot::default(),
             kadr: Kadrowanie::Cale,
         }
     }

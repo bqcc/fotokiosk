@@ -18,7 +18,7 @@ use rdzen::{
     daty::{self, Dzien, Filtr, Miesiac},
     foldery::{Kafle, Zawartosc},
     gesty::{Cel, Gesty, Skutek},
-    kadr::{Kadr, Obrot, Uchwyt},
+    kadr::{Kadr, Uchwyt},
     klawiatura::{Klawiatura, Uklad},
     produkty::{Kanal, Produkt},
     siatka::{self, NIEZNANA_PROPORCJA, Narzedzie, Siatka, WIELKOSC_NA_START, WIELKOSCI},
@@ -148,7 +148,7 @@ pub struct Kiosk {
     /// Znalezione dla tego nośnika i czas od odłożenia.
     pub odlozone: Option<(Odlozone, Duration)>,
     /// Pozycje wracającego zlecenia, których zdjęć lista jeszcze nie podała.
-    do_przywrocenia: HashMap<(String, u64), Vec<(Kanal, Pozycja, Obrot)>>,
+    do_przywrocenia: HashMap<(String, u64), Vec<(Kanal, Pozycja)>>,
     przywrocone: bool,
 
     sesja: u32,
@@ -207,9 +207,6 @@ pub struct Kiosk {
     siatka_dla: (f32, f32),
     /// Od kiedy na układ czekają nowo poznane proporcje.
     nowe_proporcje: Option<f64>,
-    /// Zdjęcia, które układ listy zna już jako obrócone na bok. Świeżo obrócone zostaje w swoim
-    /// miejscu do następnej dużej zmiany, żeby przyciski nie uciekały spod palca.
-    na_boku: HashSet<ZdjecieId>,
     /// Miejsce listy w oknie, ustalane przy rysowaniu.
     pub pole_listy: Rc<Cell<Bounds<Pixels>>>,
     /// Miejsce na zdjęcie powiększone na cały ekran.
@@ -287,7 +284,6 @@ impl Kiosk {
             siatka: Siatka::default(),
             siatka_dla: (0.0, 0.0),
             nowe_proporcje: None,
-            na_boku: HashSet::new(),
             pole_listy: Rc::default(),
             pole_powiekszenia: Rc::default(),
             wysylka: wysylka.map(Arc::new),
@@ -433,7 +429,6 @@ impl Kiosk {
         self.dni.clear();
         self.nowe_proporcje = None;
         self.kolejnosc.clear();
-        self.na_boku.clear();
         self.trzymane = None;
         self.siatka = Siatka::default();
         self.czeka = None;
@@ -522,7 +517,6 @@ impl Kiosk {
                 tiraz: produkt.tiraz,
                 odbitka: obraz::Odbitka { dluzszy, krotszy, jakosc: produkt.jakosc_jpg },
                 sztuki: p.sztuki,
-                obrot: self.wybor.obrot(id),
                 kadr: p.kadrowanie(),
             })
         };
@@ -656,17 +650,12 @@ impl Kiosk {
         let mut pozycje: Vec<_> = self
             .wybor
             .pozycje()
-            .map(|(id, kanal, p)| {
-                let obrot = self.wybor.obrot(id);
-                Zapisana { plik: self.znak_pliku(id), kanal, pozycja: *p, obrot }
-            })
+            .map(|(id, kanal, p)| Zapisana { plik: self.znak_pliku(id), kanal, pozycja: *p })
             .collect();
         // Zdjęcia z przywracanego zlecenia, do których lista jeszcze nie doszła.
         for (plik, zapisane) in &self.do_przywrocenia {
             let zapisane = zapisane.iter();
-            pozycje.extend(
-                zapisane.map(|&(kanal, pozycja, obrot)| Zapisana { plik: plik.clone(), kanal, pozycja, obrot }),
-            );
+            pozycje.extend(zapisane.map(|&(kanal, pozycja)| Zapisana { plik: plik.clone(), kanal, pozycja }));
         }
         if pozycje.is_empty() {
             return Ok(());
@@ -691,7 +680,7 @@ impl Kiosk {
         self.formaty = zlecenie.formaty.into_iter().filter(jest).take(NAJWIECEJ_FORMATOW).collect();
         self.format = 0;
         for z in zlecenie.pozycje.into_iter().filter(|z| jest(&z.kanal)) {
-            self.do_przywrocenia.entry(z.plik).or_default().push((z.kanal, z.pozycja, z.obrot));
+            self.do_przywrocenia.entry(z.plik).or_default().push((z.kanal, z.pozycja));
         }
         self.przywrocone = true;
         self.dopasuj_przywracane(0);
@@ -707,9 +696,8 @@ impl Kiosk {
                 return;
             }
             let id = id as ZdjecieId;
-            for (kanal, pozycja, obrot) in self.do_przywrocenia.remove(&self.znak_pliku(id)).unwrap_or_default() {
+            for (kanal, pozycja) in self.do_przywrocenia.remove(&self.znak_pliku(id)).unwrap_or_default() {
                 self.wybor.wstaw(id, kanal, pozycja);
-                self.wybor.ustaw_obrot(id, obrot);
             }
         }
     }
@@ -741,22 +729,13 @@ impl Kiosk {
         }
     }
 
-    /// Duża zmiana na ekranie, więc obrócone zdjęcia mogą dostać miejsca o nowym kształcie.
-    fn uloz_od_nowa(&mut self) {
-        self.na_boku = self.wybor.obrocone_na_bok().collect();
-        self.uloz();
-    }
-
     fn uloz(&mut self) {
         // Dopóki u góry widać foldery, one stoją w miejscu, a zdjęcia pod nimi mogą się przesunąć.
         let sa_foldery = self.przewiniecie < self.kafle.wysokosc();
         let kotwica = self.siatka.kotwica(self.przewiniecie).filter(|_| !sa_foldery);
-        let proporcja = |&id: &ZdjecieId| {
-            let proporcja = match self.proporcje[id as usize] {
-                0.0 => NIEZNANA_PROPORCJA,
-                znana => znana,
-            };
-            if self.na_boku.contains(&id) { 1.0 / proporcja } else { proporcja }
+        let proporcja = |&id: &ZdjecieId| match self.proporcje[id as usize] {
+            0.0 => NIEZNANA_PROPORCJA,
+            znana => znana,
         };
         let proporcje: Vec<_> = self.kolejnosc.iter().map(proporcja).collect();
         let grupy: Vec<_> = self.grupy.iter().map(|g| g.od).collect();
@@ -792,7 +771,7 @@ impl Kiosk {
             !self.gesty.trzyma() && (czas - od > CZEKAJ_NA_PROPORCJE || znane())
         });
         if okno {
-            self.uloz_od_nowa();
+            self.uloz();
         } else if zdjecia {
             self.uloz();
         }
@@ -830,7 +809,7 @@ impl Kiosk {
         }
         // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
         self.gesty = Gesty::default();
-        self.uloz_od_nowa();
+        self.uloz();
     }
 
     pub fn ustaw_sortowanie(&mut self, s: Sortowanie, cx: &mut Context<Self>) {
@@ -952,26 +931,21 @@ impl Kiosk {
             return Some((kadr, true));
         }
         let zdjecie = self.proporcja(id)?;
-        Some((Kadr::domyslny(zdjecie, self.proporcja_odbitki(zdjecie)), false))
+        Some((Kadr::domyslny(zdjecie, pozycja.odbitka(self.produkt(self.kanal()), zdjecie)), false))
     }
 
-    /// Szerokość / wysokość zdjęcia tak, jak klient je obrócił. `None`, dopóki nie ma podglądu.
+    /// Szerokość / wysokość zdjęcia. `None`, dopóki nie ma podglądu.
     fn proporcja(&self, id: ZdjecieId) -> Option<f32> {
-        Some(self.wybor.obrot(id).proporcja(self.podglady.daj(id)?.proporcja()))
-    }
-
-    /// Odbitka zawsze układa się tak jak zdjęcie.
-    fn proporcja_odbitki(&self, zdjecie: f32) -> f32 {
-        self.produkt(self.kanal()).proporcja(zdjecie >= 1.0)
+        self.podglady.daj(id).map(|w| w.proporcja())
     }
 
     /// Wpisuje zdjęcie w podane pole. `None`, dopóki nie ma podglądu.
     fn miejsce_w_polu(&self, id: ZdjecieId, pole: Prostokat) -> Option<Miejsce> {
         let proporcja = self.proporcja(id)?;
-        if !self.pozycja(id).is_some_and(|p| p.pelny) {
+        let Some(pozycja) = self.pozycja(id).filter(|p| p.pelny) else {
             return Some(Miejsce { obraz: siatka::obraz_w_polu(pole, proporcja), kartka: None });
-        }
-        let kartka = siatka::obraz_w_polu(pole, self.proporcja_odbitki(proporcja));
+        };
+        let kartka = siatka::obraz_w_polu(pole, pozycja.odbitka(self.produkt(self.kanal()), proporcja));
         Some(Miejsce { obraz: kartka.wpisz(proporcja), kartka: Some(kartka) })
     }
 
@@ -1002,7 +976,13 @@ impl Kiosk {
                 self.ekran = Ekran::Powiekszenie;
                 self.zapomnij_palce();
             }
-            Narzedzie::Obroc => self.wybor.obroc(id),
+            Narzedzie::Obroc => {
+                // Bez podglądu nie widać ramki, więc nie ma czego przestawiać.
+                if let Some(zdjecie) = self.proporcja(id) {
+                    let produkt = self.produkt(kanal).clone();
+                    self.wybor.przestaw_ramke(id, &produkt, zdjecie);
+                }
+            }
             Narzedzie::PelnyKadr => self.wybor.przelacz_pelny(id, kanal),
             Narzedzie::Reset => self.wybor.zresetuj_kadr(id, kanal),
         }
@@ -1074,7 +1054,7 @@ impl Kiosk {
         let obraz = self.miejsce_powiekszenia(id).map_or(pole, |m| m.obraz);
         let bok = (obraz.szer.max(obraz.wys) * window.scale_factor()) as u32;
         let widok = Widok { widoczne: &[(id, bok)], zapas: &[], szybko: false };
-        self.podglady.zamow(widok, &self.zdjecia, &self.wybor, window, cx);
+        self.podglady.zamow(widok, &self.zdjecia, window, cx);
     }
 
     // ---- lista i dotyk
@@ -1306,7 +1286,7 @@ impl Kiosk {
             .map(|i| (i, gora(i)));
         let przed = self.siatka.clone();
         self.wielkosc = nowa;
-        self.uloz_od_nowa();
+        self.uloz();
         // Przy jednakowych zdjęciach sąsiedni stopień bywa taki sam, a przycisk ma zawsze działać.
         while self.siatka.wyglada_jak(&przed) && WIELKOSCI.contains(&self.wielkosc.saturating_add_signed(krok)) {
             self.wielkosc = self.wielkosc.saturating_add_signed(krok);
@@ -1350,7 +1330,7 @@ impl Kiosk {
             let (pole, id) = (self.siatka.pole(i), self.kolejnosc[i]);
             let obraz = match self.proporcje[id as usize] {
                 0.0 => pole,
-                znana => siatka::obraz_w_polu(pole, self.wybor.obrot(id).proporcja(znana)),
+                znana => siatka::obraz_w_polu(pole, znana),
             };
             (id, (obraz.szer.max(obraz.wys) * skala) as u32)
         };
@@ -1360,7 +1340,7 @@ impl Kiosk {
         let zapas: Vec<_> =
             dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
         let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko };
-        self.podglady.zamow(widok, &self.zdjecia, &self.wybor, window, cx);
+        self.podglady.zamow(widok, &self.zdjecia, window, cx);
         widoczne
     }
 

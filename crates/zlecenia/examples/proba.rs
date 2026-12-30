@@ -6,7 +6,6 @@ use rdzen::{
     kadr::{
         Kadr,
         Kadrowanie::{self, Cale, Pelny, Wytnij},
-        Obrot,
     },
     produkty,
 };
@@ -45,12 +44,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             tiraz: p.tiraz,
             odbitka: Odbitka { dluzszy, krotszy, jakosc: p.jakosc_jpg },
             sztuki,
-            obrot: Obrot::default(),
             kadr,
         })
     };
     // Tak samo kadrowane było zdjęcie B w wydrukowanym zleceniu 654.
     let kadr = Wytnij(Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 2632.0 / 3000.0 });
+    let pionowo = produkty.iter().find(|p| p.kanal == 203).ok_or("nie ma kanału 203")?.proporcja(false);
     let duze = (0..ile).map(|i| {
         // Osobne pliki dla programu, a na dysku jedno zdjęcie.
         let cel = nosnik.join(format!("duże {i}.jpg"));
@@ -59,11 +58,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let zlecenia = [
         vec![pozycja(&a, 203, 1, Cale)?, pozycja(&b, 203, 2, kadr)?, pozycja(&c, 203, 1, Cale)?],
-        // Obrócone i z białymi paskami.
+        // Pionowa ramka na poziomym zdjęciu i całe zdjęcia z białymi paskami, na końcu na
+        // przestawionej kartce.
         vec![
-            Pozycja { obrot: Obrot::default().w_prawo(), ..pozycja(&a, 203, 1, Cale)? },
-            pozycja(&b, 203, 1, Pelny)?,
-            Pozycja { obrot: Obrot::default().w_prawo(), ..pozycja(&c, 203, 1, Pelny)? },
+            pozycja(&a, 203, 1, Wytnij(Kadr::domyslny(4.0 / 3.0, pionowo)))?,
+            pozycja(&b, 203, 1, Pelny { w_poprzek: false })?,
+            pozycja(&c, 203, 1, Pelny { w_poprzek: true })?,
         ],
         // Każdy sprzedawany kanał raz, także 080 z zerem z przodu.
         produkty.iter().map(|p| pozycja(&a, p.kanal, 999, Cale)).collect::<Result<_, _>>()?,

@@ -69,21 +69,23 @@ pub enum Narzedzie {
     Sztuki,
     Wiecej,
     PelnyEkran,
+    /// Ramka kadru z poziomu na pion albo odwrotnie. Zdjęcie się nie rusza.
     Obroc,
     PelnyKadr,
     Reset,
 }
 
 /// Narzędzia od lewej i szerokość miejsca, w którym każde reaguje na palec. Panel ma zawsze tę
-/// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie.
+/// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie. Liczba sztuk jest dokładnie
+/// pośrodku.
 const NARZEDZIA: [(Narzedzie, f32); 7] = [
+    (Narzedzie::PelnyEkran, 134.0),
+    (Narzedzie::Obroc, 86.0),
     (Narzedzie::Mniej, 70.0),
     (Narzedzie::Sztuki, 86.0),
     (Narzedzie::Wiecej, 70.0),
-    (Narzedzie::PelnyEkran, 134.0),
-    (Narzedzie::Obroc, 86.0),
     (Narzedzie::PelnyKadr, 122.0),
-    (Narzedzie::Reset, 86.0),
+    (Narzedzie::Reset, 98.0),
 ];
 
 /// Panel z narzędziami, we współrzędnych całej listy.
@@ -668,6 +670,9 @@ mod testy {
                     assert!(pole.szer >= 70.0 && pole.wys >= 70.0);
                     for (px, py) in [(pole.x, pole.y), (pole.x + pole.szer - 1.0, pole.y + pole.wys - 1.0)] {
                         assert_eq!(panel.traf(px, py), Some(narzedzie));
+                    }
+                    if narzedzie == Narzedzie::Sztuki {
+                        assert_eq!(pole.x + pole.szer / 2.0, panel.pole.x + panel.pole.szer / 2.0);
                     }
                     x += pole.szer;
                 }

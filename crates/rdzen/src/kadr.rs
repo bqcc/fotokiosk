@@ -1,38 +1,4 @@
-//! Kadr jako ułamki zdjęcia po obrocie: 0..1 w poziomie i w pionie.
-
-/// Obrót wybrany przez klienta, w prawo co 90 stopni. Liczy się od zdjęcia obróconego już
-/// zgodnie z zapisem aparatu.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Obrot(u8);
-
-impl Obrot {
-    pub fn nowy(cwiartki: u8) -> Option<Self> {
-        (cwiartki < 4).then_some(Self(cwiartki))
-    }
-
-    /// Ile razy po 90 stopni w prawo: od 0 do 3.
-    pub fn cwiartki(self) -> u8 {
-        self.0
-    }
-
-    pub fn w_prawo(self) -> Self {
-        Self((self.0 + 1) % 4)
-    }
-
-    /// Ile trzeba jeszcze obrócić zdjęcie, które ma już obrót `zrobiony`.
-    pub fn brakuje_do(self, zrobiony: Self) -> Self {
-        Self((self.0 + 4 - zrobiony.0) % 4)
-    }
-
-    /// Szerokość zamienia się z wysokością.
-    pub fn na_bok(self) -> bool {
-        self.0 % 2 == 1
-    }
-
-    pub fn proporcja(self, zdjecie: f32) -> f32 {
-        if self.na_bok() { 1.0 / zdjecie } else { zdjecie }
-    }
-}
+//! Kadr jako ułamki zdjęcia, obróconego już zgodnie z zapisem aparatu: 0..1 w poziomie i w pionie.
 
 /// Co ma się znaleźć na odbitce.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,8 +7,9 @@ pub enum Kadrowanie {
     #[default]
     Cale,
     Wytnij(Kadr),
-    /// Całe zdjęcie na odbitce, z białymi paskami po dwóch stronach.
-    Pelny,
+    /// Całe zdjęcie na odbitce, z białymi paskami po dwóch stronach. `w_poprzek`: poziome
+    /// zdjęcie leży na pionowej odbitce albo pionowe na poziomej.
+    Pelny { w_poprzek: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,9 +49,22 @@ impl Kadr {
         Self { x: (1.0 - szer) / 2.0, y: (1.0 - wys) / 2.0, szer, wys }
     }
 
-    /// Ten sam wycinek po obróceniu zdjęcia o 90 stopni w prawo.
-    pub fn w_prawo(self) -> Self {
-        Self { x: (1.0 - self.y - self.wys).max(0.0), y: self.x, szer: self.wys, wys: self.szer }
+    /// Ramka przestawiona z poziomu na pion albo odwrotnie: `proporcja_odbitki` jest już ta nowa.
+    /// Zostaje w tym samym miejscu i zajmuje taką samą część największej możliwej ramki.
+    pub fn przestawiony(self, proporcja_zdjecia: f32, proporcja_odbitki: f32) -> Self {
+        // Większy bok największej możliwej ramki to zawsze 1.
+        let skala = self.szer.max(self.wys);
+        let najwiekszy = Self::domyslny(proporcja_zdjecia, proporcja_odbitki);
+        let (szer, wys) = (najwiekszy.szer * skala, najwiekszy.wys * skala);
+        let os = |od: f32, stary: f32, nowy: f32| (od + (stary - nowy) / 2.0).min(1.0 - nowy).max(0.0);
+        Self { x: os(self.x, self.szer, szer), y: os(self.y, self.wys, wys), szer, wys }
+    }
+
+    /// Czy to ramka proponowana przez program, z dokładnością do zaokrągleń.
+    pub fn jest_domyslny(self, proporcja_zdjecia: f32, proporcja_odbitki: f32) -> bool {
+        let d = Self::domyslny(proporcja_zdjecia, proporcja_odbitki);
+        let blisko = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        blisko(self.x, d.x) && blisko(self.y, d.y) && blisko(self.szer, d.szer) && blisko(self.wys, d.wys)
     }
 
     /// Ruch palca o `dx`, `dy` (ułamki zdjęcia). Ramka zachowuje proporcję
@@ -192,23 +172,26 @@ mod testy {
     }
 
     #[test]
-    fn obrot_zdjecia_zabiera_ze_soba_kadr() {
-        // Lewy górny róg zdjęcia po obrocie w prawo jest prawym górnym.
-        let k = Kadr { x: 0.0, y: 0.0, szer: 0.5, wys: 0.25 };
-        assert_eq!(k.w_prawo(), Kadr { x: 0.75, y: 0.0, szer: 0.25, wys: 0.5 });
-        for zdjecie in [4.0 / 3.0, 0.75, 1.52] {
-            let k = Kadr::domyslny(zdjecie, 1.52).przeciagnij(ROGI[3], -0.2, -0.2);
-            sprawdz(k.w_prawo(), 1.0 / zdjecie, 1.0 / 1.52);
-            let cztery = k.w_prawo().w_prawo().w_prawo().w_prawo();
-            for (a, b) in [(k.x, cztery.x), (k.y, cztery.y), (k.szer, cztery.szer), (k.wys, cztery.wys)] {
-                assert!((a - b).abs() < 1e-6);
+    fn przestawiona_ramka_zostaje_na_swoim_miejscu() {
+        for zdjecie in [4.0 / 3.0, 0.75, 1.0, 1.52, 3.0] {
+            for odbitka in [1.52, 1.348] {
+                // Największa ramka zostaje największa, w obie strony.
+                let (poziomo, pionowo) = (Kadr::domyslny(zdjecie, odbitka), Kadr::domyslny(zdjecie, 1.0 / odbitka));
+                assert!(poziomo.przestawiony(zdjecie, 1.0 / odbitka).jest_domyslny(zdjecie, 1.0 / odbitka));
+                assert!(pionowo.przestawiony(zdjecie, odbitka).jest_domyslny(zdjecie, odbitka));
+
+                // Mała ramka nadal obejmuje to samo miejsce, a przy krawędzi nie wychodzi poza zdjęcie.
+                let mala = poziomo.przeciagnij(ROGI[3], -0.6, -0.6);
+                let na_srodku = Kadr { x: 0.5 - mala.szer / 2.0, y: 0.5 - mala.wys / 2.0, ..mala };
+                let po = na_srodku.przestawiony(zdjecie, 1.0 / odbitka);
+                sprawdz(po, zdjecie, 1.0 / odbitka);
+                assert!((po.x + po.szer / 2.0 - 0.5).abs() < 1e-5 && (po.y + po.wys / 2.0 - 0.5).abs() < 1e-5);
+                for (dx, dy) in [(-1.0, -1.0), (1.0, 1.0), (1.0, -1.0)] {
+                    let w_rogu = mala.przeciagnij(Uchwyt::Srodek, dx, dy);
+                    sprawdz(w_rogu.przestawiony(zdjecie, 1.0 / odbitka), zdjecie, 1.0 / odbitka);
+                }
             }
         }
-        let raz = Obrot::default().w_prawo();
-        assert_eq!((raz.cwiartki(), raz.na_bok(), raz.proporcja(2.0)), (1, true, 0.5));
-        assert_eq!(raz.w_prawo().w_prawo().w_prawo(), Obrot::default());
-        assert_eq!(Obrot::default().brakuje_do(raz).cwiartki(), 3);
-        assert_eq!((Obrot::nowy(3).map(Obrot::cwiartki), Obrot::nowy(4)), (Some(3), None));
     }
 
     #[test]

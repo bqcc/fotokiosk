@@ -44,7 +44,7 @@ impl Kiosk {
 
     pub fn okno_sztuk(&self, cx: &mut Context<Self>) -> Div {
         let sztuki = self.klawiatura.liczba();
-        let zdjecie = self.aktywne().and_then(|id| self.podglady.daj(id)).map(|w| (w.obraz.clone(), w.proporcja_obrazu()));
+        let zdjecie = self.aktywne().and_then(|id| self.podglady.daj(id)).map(|w| (w.obraz.clone(), w.proporcja()));
         let pole = div()
             .h(px(112.0))
             .flex()

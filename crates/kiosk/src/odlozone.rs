@@ -1,14 +1,10 @@
 //! Zlecenie odłożone, gdy ktoś włożył inny nośnik. Czeka 24 godziny, a wraca dopiero po
 //! podłączeniu tego samego nośnika, więc następny klient go nie zobaczy.
 //!
-//! W pliku są nazwy zdjęć, liczby sztuk, obroty i kadry, bez samych zdjęć.
+//! W pliku są nazwy zdjęć, liczby sztuk i kadry, bez samych zdjęć.
 
 use nosniki::{Nosnik, Rodzaj};
-use rdzen::{
-    kadr::{Kadr, Obrot},
-    produkty::Kanal,
-    wybor::Pozycja,
-};
+use rdzen::{kadr::Kadr, produkty::Kanal, wybor::Pozycja};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -20,7 +16,9 @@ use std::{
 pub const WAZNE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Pełny kadr: całe zdjęcie z białymi paskami.
 const PELNY: &str = "pelny";
-const NAGLOWEK: &str = "fotokiosk-odlozone 2";
+/// Ramka przestawiona: na poziomym zdjęciu stoi pionowo albo odwrotnie.
+const W_POPRZEK: &str = "w-poprzek";
+const NAGLOWEK: &str = "fotokiosk-odlozone 3";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zapisana {
@@ -28,8 +26,6 @@ pub struct Zapisana {
     pub plik: (String, u64),
     pub kanal: Kanal,
     pub pozycja: Pozycja,
-    /// Wspólny dla wszystkich formatów tego zdjęcia.
-    pub obrot: Obrot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,11 +52,12 @@ pub fn zapisz(folder: &Path, nosnik: &Nosnik, zlecenie: &Odlozone) -> io::Result
     let mut tekst = format!("{NAGLOWEK}\n");
     let formaty: Vec<_> = zlecenie.formaty.iter().map(Kanal::to_string).collect();
     tekst += &format!("{}\n", formaty.join(" "));
-    for Zapisana { plik: (sciezka, rozmiar), kanal, pozycja, obrot } in &zlecenie.pozycje {
+    for Zapisana { plik: (sciezka, rozmiar), kanal, pozycja } in &zlecenie.pozycje {
         let kadr = pozycja.kadr.map_or("-".into(), |k| format!("{} {} {} {}", k.x, k.y, k.szer, k.wys));
-        let (sztuki, obrot, pelny) = (pozycja.sztuki, obrot.cwiartki(), if pozycja.pelny { PELNY } else { "-" });
+        let znak = |jest, znak| if jest { znak } else { "-" };
+        let (pelny, uklad) = (znak(pozycja.pelny, PELNY), znak(pozycja.w_poprzek, W_POPRZEK));
         // Tabulator nie może wystąpić w nazwie pliku, więc rozdziela pola bez wątpliwości.
-        tekst += &format!("{sciezka}\t{rozmiar}\t{kanal}\t{sztuki}\t{obrot}\t{pelny}\t{kadr}\n");
+        tekst += &format!("{sciezka}\t{rozmiar}\t{kanal}\t{}\t{pelny}\t{uklad}\t{kadr}\n", pozycja.sztuki);
     }
     fs::create_dir_all(folder)?;
     // Zamiana gotowego pliku: przerwany zapis nie zniszczy poprzedniego zlecenia.
@@ -109,7 +106,7 @@ fn odczytaj(tekst: &str) -> Option<Odlozone> {
     let formaty = wiersze.next()?.split_whitespace().map(|k| k.parse().ok()).collect::<Option<_>>()?;
     let pozycja = |wiersz: &str| {
         let pola: Vec<_> = wiersz.split('\t').collect();
-        let [sciezka, rozmiar, kanal, sztuki, obrot, pelny, kadr] = pola[..] else { return None };
+        let [sciezka, rozmiar, kanal, sztuki, pelny, uklad, kadr] = pola[..] else { return None };
         let kadr = match kadr {
             "-" => None,
             liczby => {
@@ -119,16 +116,15 @@ fn odczytaj(tekst: &str) -> Option<Odlozone> {
             }
         };
         let sztuki = sztuki.parse().ok().filter(|&s| s > 0)?;
-        let pelny = match pelny {
-            PELNY => true,
-            "-" => false,
-            _ => return None,
-        };
+        let jest = |pole, znak| if pole == znak { Some(true) } else { (pole == "-").then_some(false) };
+        let (pelny, w_poprzek) = (jest(pelny, PELNY)?, jest(uklad, W_POPRZEK)?);
+        if w_poprzek && kadr.is_none() {
+            return None;
+        }
         Some(Zapisana {
             plik: (sciezka.into(), rozmiar.parse().ok()?),
             kanal: kanal.parse().ok()?,
-            pozycja: Pozycja { sztuki, kadr, pelny },
-            obrot: Obrot::nowy(obrot.parse().ok()?)?,
+            pozycja: Pozycja { sztuki, kadr, pelny, w_poprzek, poprzedni: None },
         })
     };
     Some(Odlozone { formaty, pozycje: wiersze.map(pozycja).collect::<Option<_>>()? })
@@ -144,18 +140,17 @@ mod testy {
 
     fn zlecenie() -> Odlozone {
         let kadr = Some(Kadr { x: 0.1, y: 0.0, szer: 0.333_333_34, wys: 1.0 });
-        let poz = |nazwa: &str, kanal, sztuki, kadr, pelny, obrot| Zapisana {
+        let poz = |nazwa: &str, kanal, sztuki, kadr, pelny, w_poprzek| Zapisana {
             plik: (nazwa.into(), 12_345),
             kanal,
-            pozycja: Pozycja { sztuki, kadr, pelny },
-            obrot: Obrot::nowy(obrot).unwrap(),
+            pozycja: Pozycja { sztuki, kadr, pelny, w_poprzek, poprzedni: None },
         };
         Odlozone {
             formaty: vec![204, 206],
             pozycje: vec![
-                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 204, 3, kadr, false, 1),
-                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 206, 1, kadr, true, 1),
-                poz("a.png", 204, 999, None, false, 0),
+                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 204, 3, kadr, false, true),
+                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 206, 1, kadr, true, false),
+                poz("a.png", 204, 999, None, false, false),
             ],
         }
     }
@@ -190,13 +185,14 @@ mod testy {
 
     #[test]
     fn uszkodzony_plik_jest_odrzucany_w_calosci() {
-        let dobry = format!("{NAGLOWEK}\n204\na.jpg\t5\t204\t1\t3\tpelny\t0 0 1 0.5\n");
+        let dobry = format!("{NAGLOWEK}\n204\na.jpg\t5\t204\t1\tpelny\tw-poprzek\t0 0 1 0.5\n");
         assert_eq!(odczytaj(&dobry).unwrap().pozycje.len(), 1);
         for (stare, nowe) in [
             (NAGLOWEK, "cos innego"),
             ("\t1\t", "\t0\t"),
-            ("\t3\t", "\t4\t"),
             ("pelny", "moze"),
+            ("w-poprzek", "moze"),
+            ("0 0 1 0.5", "-"),
             ("0 0 1 0.5", "0 0.6 1 0.5"),
             ("0 0 1 0.5", "0 0 NaN 0.5"),
             ("0 0 1 0.5", "0 0 1"),

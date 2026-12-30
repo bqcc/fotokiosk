@@ -25,8 +25,6 @@ use std::{collections::HashSet, sync::Arc};
 /// O tyle karta zaznaczonego zdjęcia wystaje poza nie. Dwie sąsiednie nie mogą się zetknąć,
 /// więc musi być mniejszy niż połowa `ODSTEP` z `siatka.rs`.
 const ZAPAS_KARTY: f32 = 6.0;
-/// Węższy podpis obok liczby sztuk byłby nieczytelny, więc go nie ma.
-const NAJWEZSZY_PODPIS: f32 = 150.0;
 /// Ptaszek zaznaczonego zdjęcia: średnica z białą obwódką i to, o ile jego środek leży w głąb
 /// zdjęcia. Reszta wystaje na tło, ale nie dosięga sąsiedniego zdjęcia.
 const PTASZEK: f32 = 64.0;
@@ -179,7 +177,7 @@ impl Kiosk {
                     pole: self.kafle.pole(i),
                     nazwa: folder.nazwa.to_string_lossy().into_owned().into(),
                     zdjecia: zdjec(folder.zdjecia).into(),
-                    okladka: self.podglady.daj(folder.okladka).map(|w| (w.obraz.clone(), w.proporcja_obrazu())),
+                    okladka: self.podglady.daj(folder.okladka).map(|w| (w.obraz.clone(), w.proporcja())),
                     wybrane: wybrane[i],
                     wcisnieta: self.gesty.nacisniety() == Some(Cel::Kafelek(i)),
                 }
@@ -336,26 +334,10 @@ impl Kafelek {
             }
         }
         match &self.zaznaczenie {
-            Some(z) if !z.aktywne => self.liczba_sztuk(z.sztuki, ekran.na(self.sztuki), window, cx),
+            Some(z) if !z.aktywne => liczba_sztuk(z.sztuki, ekran.na(self.sztuki), window, cx),
             Some(_) => {}
             // Podpis bliżej swojego zdjęcia niż tego pod spodem.
-            None => self.podpis.rysuj(Prostokat { y: pole.y + pole.wys + 6.0, wys: 54.0, ..pole }, false, window, cx),
-        }
-    }
-
-    /// Duża liczba w niebieskim prostokącie: z daleka widać, że zdjęcie jest wybrane. Obok
-    /// podpis, jeśli się mieści.
-    fn liczba_sztuk(&self, sztuki: u32, pole: Prostokat, window: &mut Window, cx: &mut App) {
-        let linia = linia_tekstu(format!("{sztuki} szt.").into(), 34.0, FontWeight::BOLD, NA_WYBRANYM, window);
-        let na_liczbe = (f32::from(linia.width()) + 40.0).round();
-        let na_podpis = pole.szer - na_liczbe - 14.0;
-        let jest_podpis = na_podpis >= NAJWEZSZY_PODPIS;
-        let liczba = Prostokat { szer: if jest_podpis { na_liczbe } else { pole.szer }, ..pole };
-        kwadrat(liczba, 10.0, WYBRANE, window);
-        rysuj_linie(&linia, 34.0, liczba, false, window, cx);
-        if jest_podpis {
-            let miejsce = Prostokat { x: pole.x + na_liczbe + 14.0, szer: na_podpis, ..pole };
-            self.podpis.rysuj(miejsce, true, window, cx);
+            None => self.podpis.rysuj(Prostokat { y: pole.y + pole.wys + 6.0, wys: 54.0, ..pole }, window, cx),
         }
     }
 
@@ -413,10 +395,10 @@ impl Obrazek {
 }
 
 impl Podpis {
-    fn rysuj(&self, pole: Prostokat, od_lewej: bool, window: &mut Window, cx: &mut App) {
+    fn rysuj(&self, pole: Prostokat, window: &mut Window, cx: &mut App) {
         let mut linia = |tekst: &SharedString, rozmiar, waga, kolor, pole: Prostokat| {
             let linia = skrocona(tekst.clone(), rozmiar, waga, kolor, pole.szer, window);
-            rysuj_linie(&linia, rozmiar, pole, od_lewej, window, cx);
+            rysuj_linie(&linia, rozmiar, pole, false, window, cx);
         };
         let Some(data) = &self.data else {
             return linia(&self.nazwa, DROBNE, FontWeight::NORMAL, TEKST_DRUGI, pole);
@@ -445,6 +427,11 @@ impl Narzedzia {
                 szer: pole.szer - lewo - prawo,
                 wys: pole.wys - 2.0 * MARGINES,
             };
+            // Kreski oddzielają liczbę sztuk od reszty narzędzi.
+            if matches!(narzedzie, Narzedzie::Mniej | Narzedzie::PelnyKadr) {
+                let kreska = Prostokat { x: pole.x, y: r.y + 4.0, szer: 1.0, wys: r.wys - 8.0 };
+                window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA)));
+            }
             let k = styl::NARZEDZIA;
             let wcisniete = self.wcisniete == Some(narzedzie);
             let (x, y) = (r.x + r.szer / 2.0, r.y + r.wys / 2.0);
@@ -468,11 +455,7 @@ impl Narzedzia {
                     napis(self.sztuki.to_string().into(), 34.0, FontWeight::BOLD, TEKST, r, window, cx);
                     continue;
                 }
-                Narzedzie::PelnyEkran => {
-                    let kreska = Prostokat { x: pole.x, y: r.y + 4.0, szer: 1.0, wys: r.wys - 8.0 };
-                    window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA)));
-                    (ikony::PELNY_EKRAN, "Pełny ekran", false)
-                }
+                Narzedzie::PelnyEkran => (ikony::PELNY_EKRAN, "Pełny ekran", false),
                 Narzedzie::Obroc => (ikony::OBROT, "Obróć", false),
                 // Włączone ma też inny znak, nie tylko kolor.
                 Narzedzie::PelnyKadr if self.pelny => (ikony::PTASZEK, "Pełny kadr", true),
@@ -491,6 +474,18 @@ impl Narzedzia {
             napis(podpis.into(), NAJMNIEJSZE, FontWeight::SEMIBOLD, kolor, dol, window, cx);
         }
     }
+}
+
+/// Duża liczba pośrodku niebieskiego prostokąta: z daleka widać, że zdjęcie jest wybrane.
+fn liczba_sztuk(sztuki: u32, pole: Prostokat, window: &mut Window, cx: &mut App) {
+    kwadrat(pole, 10.0, WYBRANE, window);
+    let uloz = |tekst: String| linia_tekstu(tekst.into(), 34.0, FontWeight::BOLD, NA_WYBRANYM, window);
+    let mut linia = uloz(format!("{sztuki} szt."));
+    // Na najwęższych zdjęciach zostaje sama liczba.
+    if f32::from(linia.width()) > pole.szer - 12.0 {
+        linia = uloz(sztuki.to_string());
+    }
+    rysuj_linie(&linia, 34.0, pole, false, window, cx);
 }
 
 /// „Lipiec 2026” nad zdjęciami z tego miesiąca, a dalej linia do końca listy.

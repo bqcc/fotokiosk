@@ -1,6 +1,6 @@
-# Stan prac na 30.12.2026
+# Stan prac na 31.12.2026
 
-**Etap 3** z [PLAN.md](PLAN.md) (część 11), wysyłanie zleceń, jest napisany i przeszedł próby z udawaną maszyną. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już obrót, pełny kadr i kadrowanie na pełnym ekranie. Dalej etap 4, przegląd wybranych zdjęć.
+**Etap 3** z [PLAN.md](PLAN.md) (część 11), wysyłanie zleceń, jest napisany i przeszedł próby z udawaną maszyną. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już obracanie ramki, pełny kadr i kadrowanie na pełnym ekranie. Dalej etap 4, przegląd wybranych zdjęć.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -13,14 +13,15 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - Kolejność „Wg daty”: zdjęcia pogrupowane miesiącami, z nagłówkiem „Lipiec 2026”, a pod każdym data i nazwa pliku. „Filtruj” otwiera okno z kolejnością (od najnowszych albo najstarszych) i zakresem dat w kalendarzu. Data to data pliku, nie data zrobienia zdjęcia z EXIF.
 - Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami, ścieżka u góry i „Folder wyżej”. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
 - Zaznaczanie, ramka kadru przesuwana palcem i zmieniana za rogi, cena na bieżąco.
-- Pod aktywnym zdjęciem jest panel: −, liczba sztuk, +, „Pełny ekran”, „Obróć”, „Pełny kadr” i „Reset”. Dotknięcie liczby otwiera klawiaturę z cyframi. Drugie dotknięcie zdjęcia chowa panel i zostaje sama duża liczba sztuk.
+- Pod aktywnym zdjęciem jest panel: „Pełny ekran”, „Obróć”, pośrodku −, liczba sztuk i +, a dalej „Pełny kadr” i „Reset”. Dotknięcie liczby otwiera klawiaturę z cyframi. Drugie dotknięcie zdjęcia chowa panel i zostaje sama duża liczba sztuk, pośrodku niebieskiego paska.
 - Przy kilku formatach nad zdjęciem są chmurki „10x15 - 2” z zamówieniem w pozostałych.
-- Obrót dotyczy zdjęcia, więc jest wspólny dla wszystkich formatów, a kadr i pełny kadr są osobne dla każdego. „Reset” przywraca kadr na środku i zostawia obrót.
+- „Obróć” przestawia ramkę kadru z poziomu na pion albo odwrotnie, a zdjęcie zostaje, jak było. W pełnym kadrze tak samo obraca się biała kartka. Drugie dotknięcie przywraca poprzednią ramkę.
+- Kadr, ułożenie ramki i pełny kadr są osobne dla każdego formatu. „Reset” przywraca ramkę na środku, ułożoną tak jak zdjęcie.
 - Pytanie o nowe zlecenie po włożeniu innego nośnika. Stare czeka 24 godziny. Nośnik włożony w trakcie wysyłania czeka, aż klient naciśnie „Zakończ”.
 - Wysyłanie: podsumowanie, pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** obrotu i powiększania na pełnym ekranie, przeglądu wybranych, ostrzeżenia o małej rozdzielczości, HEIC, telefonów, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, przeglądu wybranych, ostrzeżenia o małej rozdzielczości, HEIC, telefonów, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -31,7 +32,7 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 - `order.xml` wychodzi identyczny ze zleceniami 653 i 654, a odpowiedzi na porcie zgadzają się bajt w bajt ze wszystkimi nagraniami z paczki.
 - Udawana maszyna odebrała bez uwag zlecenie z 2005 zdjęciami i zlecenie ze wszystkimi 21 kanałami. Przygotowanie 2005 zdjęć trwało 35 s na komputerze programisty.
 - Pliki do druku mają te same wymiary co z modułu C#, a kolory różnią się średnio o 1 na 255. Kompresja JPG jest taka jak w plikach SPC.
-- Zdjęcia obrócone i z białymi paskami wychodzą do druku tak, jak na ekranie. Udawana maszyna odebrała je bez uwag.
+- Pionowy kadr z poziomego zdjęcia i całe zdjęcia z białymi paskami, także na kartce ustawionej w poprzek, mają właściwy wycinek i wymiary odbitki. Udawana maszyna odebrała je bez uwag (31.12.2026).
 - W oknie programu: wysłanie, przerwanie, uszkodzone zdjęcie i wersja próbna bez konta.
 
 ### Jak to działa
@@ -56,7 +57,7 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 - **Wielkości 1:1 z linijką na kiosku.** Skala jest wyliczona z wymiarów ekranu podanych przez właściciela (52,5 x 29,6 cm, czyli panel 23,8 cala). Odbitka 10x15 na ekranie ma mieć 10,0 x 15,2 cm. Ekran w Windows musi mieć 1920x1080, bez rozciągania obrazu.
 - Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
-- Wydruku z białymi paskami i zdjęcia obróconego na prawdziwej maszynie.
+- Wydruku z białymi paskami i z ramką ustawioną w poprzek zdjęcia na prawdziwej maszynie.
 - Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych.
 - Wolnych nośników i prawdziwych telefonów.
@@ -92,7 +93,7 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 - **Kolumnę z zamówieniem klient może schować** („Ukryj”) i przywrócić („Zamówienie”). Bez niej cena jest obok „Dalej”, a wybór papieru nad zdjęciami. „Dalej” nie zmienia miejsca. Następny klient znowu zaczyna z kolumną.
 - **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
 - **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok.
-- **Zaznaczone zdjęcie leży na jasnoniebieskiej karcie**, ma duży ptaszek wystający na tło i liczbę sztuk w niebieskim prostokącie. To, które klient obrabia, ma grubą niebieską obwódkę, uchwyty ramki i panel narzędzi.
+- **Zaznaczone zdjęcie leży na jasnoniebieskiej karcie**, ma duży ptaszek wystający na tło i liczbę sztuk pośrodku niebieskiego paska. To, które klient obrabia, ma grubą niebieską obwódkę, uchwyty ramki i panel narzędzi.
 - **Panel narzędzi może przykrywać sąsiednie zdjęcia**, ale zawsze mieści się na ekranie. Gdy klient dotknie zdjęcia uciętego krawędzią, lista sama do niego podjeżdża.
 - **Nagłówek, stopka i kolumna rzucają cień na pole pracy**, a każde zdjęcie na liście lekki cień na tło.
 - **Napisy od 20 pikseli**, zwykłe 24. Przyciski od 64 pikseli, narzędzia pod zdjęciem mają pole dotyku od 70.
@@ -111,7 +112,7 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 - **Okno nad ekranem** musi wywołać `zapomnij_miejsca()`, inaczej palec naciska przyciski pod spodem. Tak robi `nakladka`, więc nowe okno wystarczy dopisać w niej.
 - **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `NARZEDZIA` i `ROG` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.
 - **Zdjęcia i foldery na liście są rysowane bezpośrednio** (`paint_quad`, `paint_image`), bez elementów GPUI. Dzięki temu klatka kosztuje mniej. Cień (`cien_pod`) karta graficzna liczy z prostokąta, bez rozmywania obrazu. Innych cieni na listę nie dodawać bez pomiaru.
-- **GPUI nie obraca obrazów.** Podgląd obróconego zdjęcia to osobny obraz z przestawionymi pikselami, robiony w tle w `podglady.rs`.
+- **Zdjęcie bez kadru maszyna układa po swojemu**, zawsze wzdłuż papieru. Dlatego ramka ustawiona w poprzek zawsze ma w `Pozycja` własny kadr i jest wysyłana jako wycinek, nawet gdy klient jej nie przesunął.
 - **GPUI osobno zaokrągla położenie i rozmiar.** Wszystko na zdjęciu przechodzi przez `Prostokat::zaokraglij`, inaczej wracają jednopikselowe linie przy ramce.
 - **Przewijanie musi zostać płynne** na Intel HD 530. Po zmianach na liście zdjęć uruchomić pomiar.
 - **Lista zdjęć i podgląd rzeczywisty** mają własną obsługę gestów (`Gesty`), a cała reszta naciskanie przez `miejsce`. W podglądzie osie są zamienione, bo przesuwa się w poziomie.

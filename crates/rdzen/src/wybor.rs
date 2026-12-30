@@ -2,7 +2,7 @@
 //! zdjęcia ma własną liczbę sztuk i własny kadr, a zmiana formatów nic nie gubi.
 
 use crate::{
-    kadr::{Kadr, Kadrowanie, Obrot},
+    kadr::{Kadr, Kadrowanie},
     produkty::{Grosze, Kanal, Produkt},
 };
 use std::collections::BTreeMap;
@@ -14,19 +14,29 @@ pub const NAJWIECEJ_FORMATOW: usize = 3;
 /// Liczba sztuk musi się zmieścić w trzech cyfrach nazwy zdjęcia dla maszyny.
 pub const NAJWIECEJ_SZTUK: u32 = 999;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pozycja {
     pub sztuki: u32,
     /// `None`: klient nie ruszył ramki, wysyłamy całe zdjęcie.
     pub kadr: Option<Kadr>,
     /// Całe zdjęcie z białymi paskami. Ramka czeka w `kadr`, aż klient to wyłączy.
     pub pelny: bool,
+    /// Klient przestawił ramkę: na poziomym zdjęciu stoi pionowo albo odwrotnie. `kadr` jest
+    /// wtedy zawsze podany, bo całego zdjęcia laborant wykadrowałby zwyczajnie.
+    pub w_poprzek: bool,
+    /// Ramka sprzed przestawienia. Wraca, jeśli klient od razu się rozmyśli.
+    pub poprzedni: Option<Kadr>,
 }
 
 impl Pozycja {
+    /// Szerokość / wysokość odbitki. Układa się tak jak zdjęcie, chyba że klient przestawił ramkę.
+    pub fn odbitka(&self, produkt: &Produkt, zdjecie: f32) -> f32 {
+        produkt.proporcja((zdjecie >= 1.0) != self.w_poprzek)
+    }
+
     pub fn kadrowanie(&self) -> Kadrowanie {
         match self.kadr {
-            _ if self.pelny => Kadrowanie::Pelny,
+            _ if self.pelny => Kadrowanie::Pelny { w_poprzek: self.w_poprzek },
             Some(kadr) => Kadrowanie::Wytnij(kadr),
             None => Kadrowanie::Cale,
         }
@@ -43,8 +53,6 @@ pub struct Suma {
 #[derive(Default)]
 pub struct Wybor {
     pozycje: BTreeMap<(ZdjecieId, Kanal), Pozycja>,
-    /// Obrót jest wspólny dla wszystkich formatów zdjęcia i nie znika z zaznaczeniem.
-    obroty: BTreeMap<ZdjecieId, Obrot>,
 }
 
 impl Wybor {
@@ -74,13 +82,13 @@ impl Wybor {
         if sztuki == 0 {
             self.pozycje.remove(&klucz);
         } else {
-            self.pozycje.entry(klucz).or_insert(Pozycja { sztuki, kadr: None, pelny: false }).sztuki = sztuki;
+            self.pozycje.entry(klucz).or_default().sztuki = sztuki;
         }
     }
 
     pub fn ustaw_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal, kadr: Kadr) {
         if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
-            p.kadr = Some(kadr);
+            (p.kadr, p.poprzedni) = (Some(kadr), None);
         }
     }
 
@@ -90,33 +98,24 @@ impl Wybor {
         }
     }
 
-    /// Z powrotem ramka proponowana przez program, pośrodku zdjęcia. Obrót zostaje.
+    /// Z powrotem ramka proponowana przez program, pośrodku zdjęcia i ułożona tak jak ono.
     pub fn zresetuj_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal) {
         if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
-            (p.kadr, p.pelny) = (None, false);
+            *p = Pozycja { sztuki: p.sztuki, ..Pozycja::default() };
         }
     }
 
-    pub fn obrot(&self, zdjecie: ZdjecieId) -> Obrot {
-        self.obroty.get(&zdjecie).copied().unwrap_or_default()
-    }
-
-    /// Tylko z zapisanego zlecenia, w którym kadry są już po tym obrocie.
-    pub fn ustaw_obrot(&mut self, zdjecie: ZdjecieId, obrot: Obrot) {
-        self.obroty.insert(zdjecie, obrot);
-    }
-
-    /// Obraca zdjęcie o 90 stopni. Kadry we wszystkich formatach zostają na tym samym wycinku.
-    pub fn obroc(&mut self, zdjecie: ZdjecieId) {
-        self.ustaw_obrot(zdjecie, self.obrot(zdjecie).w_prawo());
-        for (_, p) in self.pozycje.range_mut((zdjecie, 0)..=(zdjecie, Kanal::MAX)) {
-            p.kadr = p.kadr.map(Kadr::w_prawo);
-        }
-    }
-
-    /// Zdjęcia, którym klient zamienił szerokość z wysokością.
-    pub fn obrocone_na_bok(&self) -> impl Iterator<Item = ZdjecieId> + '_ {
-        self.obroty.iter().filter(|(_, o)| o.na_bok()).map(|(&id, _)| id)
+    /// Przestawia ramkę z poziomu na pion albo odwrotnie. Zdjęcie się nie rusza. `zdjecie` to
+    /// jego szerokość / wysokość.
+    pub fn przestaw_ramke(&mut self, id: ZdjecieId, produkt: &Produkt, zdjecie: f32) {
+        let Some(p) = self.pozycje.get_mut(&(id, produkt.kanal)) else { return };
+        let teraz = p.kadr.unwrap_or_else(|| Kadr::domyslny(zdjecie, p.odbitka(produkt, zdjecie)));
+        p.w_poprzek = !p.w_poprzek;
+        let odbitka = p.odbitka(produkt, zdjecie);
+        let nowy = p.poprzedni.unwrap_or_else(|| teraz.przestawiony(zdjecie, odbitka));
+        // Zwyczajnie ułożona ramka na środku to znowu „klient niczego nie ustawił”.
+        let nietknieta = !p.w_poprzek && nowy.jest_domyslny(zdjecie, odbitka);
+        (p.poprzedni, p.kadr) = (p.kadr, (!nietknieta).then_some(nowy));
     }
 
     pub fn pozycje(&self) -> impl Iterator<Item = (ZdjecieId, Kanal, &Pozycja)> + '_ {
@@ -130,7 +129,6 @@ impl Wybor {
 
     pub fn wyczysc(&mut self) {
         self.pozycje.clear();
-        self.obroty.clear();
     }
 
     /// Suma dla wybranych formatów. Pozycje w formacie, z którego klient zrezygnował,
@@ -209,33 +207,58 @@ mod testy {
     }
 
     #[test]
-    fn pelny_kadr_reset_i_obrot() {
+    fn pelny_kadr_i_reset() {
         let mut w = Wybor::default();
         w.zmien_sztuki(1, 204, 1);
         w.zmien_sztuki(1, 206, 1);
-        w.zmien_sztuki(2, 204, 1);
         let k = Kadr { x: 0.0, y: 0.0, szer: 0.5, wys: 0.25 };
         w.ustaw_kadr(1, 204, k);
-        w.ustaw_kadr(2, 204, k);
-        let co = |w: &Wybor, id, kanal| w.pozycja(id, kanal).unwrap().kadrowanie();
+        let co = |w: &Wybor, kanal| w.pozycja(1, kanal).unwrap().kadrowanie();
         // Wyłączony pełny kadr oddaje wcześniejszą ramkę. Inne formaty go nie widzą.
         w.przelacz_pelny(1, 204);
-        assert_eq!((co(&w, 1, 204), co(&w, 1, 206)), (Kadrowanie::Pelny, Kadrowanie::Cale));
+        assert_eq!((co(&w, 204), co(&w, 206)), (Kadrowanie::Pelny { w_poprzek: false }, Kadrowanie::Cale));
         w.przelacz_pelny(1, 204);
-        assert_eq!(co(&w, 1, 204), Kadrowanie::Wytnij(k));
-
-        w.obroc(1);
-        assert_eq!((w.obrot(1).cwiartki(), w.obrot(2).cwiartki()), (1, 0));
-        assert_eq!((co(&w, 1, 204), co(&w, 2, 204)), (Kadrowanie::Wytnij(k.w_prawo()), Kadrowanie::Wytnij(k)));
-        assert_eq!(w.obrocone_na_bok().collect::<Vec<_>>(), [1]);
-
+        assert_eq!(co(&w, 204), Kadrowanie::Wytnij(k));
         w.przelacz_pelny(1, 204);
         w.zresetuj_kadr(1, 204);
-        assert_eq!((co(&w, 1, 204), w.obrot(1).cwiartki()), (Kadrowanie::Cale, 1));
-        w.obroc(1);
-        assert_eq!(w.obrocone_na_bok().count(), 0);
-        w.wyczysc();
-        assert_eq!(w.obrot(1), Obrot::default());
+        assert_eq!(co(&w, 204), Kadrowanie::Cale);
+    }
+
+    #[test]
+    fn przestawienie_ramki() {
+        let (a, b) = (produkt(204, 100), produkt(206, 180));
+        for zdjecie in [4.0 / 3.0, 0.75, 1.0] {
+            let mut w = Wybor::default();
+            w.zmien_sztuki(1, 204, 3);
+            w.zmien_sztuki(1, 206, 1);
+            let co = |w: &Wybor, kanal| w.pozycja(1, kanal).unwrap().kadrowanie();
+            let proporcja = |k: Kadr| k.szer * zdjecie / k.wys;
+
+            // Nietknięta ramka staje w poprzek zdjęcia, a jej kadr wysyłamy, bo to już decyzja klienta.
+            w.przestaw_ramke(1, &a, zdjecie);
+            let Kadrowanie::Wytnij(k) = co(&w, 204) else { panic!("{:?}", co(&w, 204)) };
+            assert_eq!(proporcja(k) >= 1.0, zdjecie < 1.0);
+            assert!((proporcja(k) / a.proporcja(zdjecie < 1.0) - 1.0).abs() < 1e-3);
+            assert_eq!((co(&w, 206), w.pozycja(1, 204).unwrap().sztuki), (Kadrowanie::Cale, 3));
+            // Drugi raz: znowu nietknięta.
+            w.przestaw_ramke(1, &a, zdjecie);
+            assert_eq!(co(&w, 204), Kadrowanie::Cale);
+
+            // Ramka ustawiona palcem wraca dokładnie tam, gdzie była.
+            let palcem = Kadr::domyslny(zdjecie, a.proporcja(zdjecie >= 1.0));
+            let palcem = Kadr { x: 0.0, y: 0.0, szer: palcem.szer * 0.6, wys: palcem.wys * 0.6 };
+            w.ustaw_kadr(1, 204, palcem);
+            w.przestaw_ramke(1, &a, zdjecie);
+            w.przestaw_ramke(1, &a, zdjecie);
+            assert_eq!(co(&w, 204), Kadrowanie::Wytnij(palcem));
+
+            // Pełny kadr przestawia białą kartkę. Reset wraca do początku.
+            w.przelacz_pelny(1, 206);
+            w.przestaw_ramke(1, &b, zdjecie);
+            assert_eq!(co(&w, 206), Kadrowanie::Pelny { w_poprzek: true });
+            w.zresetuj_kadr(1, 206);
+            assert_eq!(w.pozycja(1, 206), Some(&Pozycja { sztuki: 1, ..Pozycja::default() }));
+        }
     }
 
     #[test]
