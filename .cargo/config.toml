@@ -1,0 +1,8 @@
+# Program na kiosku ma dzialac bez instalowania bibliotek Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Biblioteke JPEG buduje CMake. Uzywamy nmake z Build Tools, bo dziala takze wtedy,
+# gdy instalator Visual Studio oznaczyl instalacje jako niedokonczona.
+[env]
+CMAKE_GENERATOR = "NMake Makefiles"

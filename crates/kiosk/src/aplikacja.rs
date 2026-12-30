@@ -1,0 +1,791 @@
+//! Stan kiosku i wszystko, co klient może w nim zmienić. Rysowanie jest w `ekrany`.
+
+use crate::{
+    dotyk::{Faza, Palec, teraz},
+    odlozone::{self, Odlozone, Zapisana},
+    podglady::{Podglady, Widok, Wynik},
+    pomiar::Pomiar,
+};
+use gpui::{App, Bounds, Context, Pixels, Window, point, px, size};
+use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
+use rdzen::{
+    Prostokat,
+    gesty::{Cel, Gesty, Skutek},
+    kadr::Kadr,
+    produkty::{Kanal, Produkt},
+    siatka::{self, Czesc, NIEZNANA_PROPORCJA, Siatka, WIELKOSC_NA_START, WIELKOSCI},
+    wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId},
+};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// Szerokość suwaka po prawej stronie listy.
+pub const SUWAK: f32 = 64.0;
+pub const UCHWYT_SUWAKA: f32 = 120.0;
+/// Powyżej tej prędkości (piksele na sekundę) nie widać szczegółów, wystarczą miniatury.
+const SZYBKO: f32 = 2500.0;
+const MYSZ: u32 = u32::MAX;
+/// Tyle układ czeka na proporcje wszystkich zdjęć w okolicy, żeby zmienić się raz, a nie kilka razy.
+const CZEKAJ_NA_PROPORCJE: f64 = 0.4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ekran {
+    Start,
+    Format,
+    Zdjecia,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Okno {
+    CzyZakonczyc,
+    Podsumowanie,
+    /// Włożono inny nośnik w trakcie zlecenia.
+    NoweZlecenie,
+    /// Obecnego zlecenia nie dało się zapisać, więc nowe by je skasowało.
+    NieOdlozono,
+    /// Z tego nośnika jest zlecenie odłożone w ciągu ostatnich 24 godzin.
+    Przywrocic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sortowanie {
+    Najnowsze,
+    Foldery,
+}
+
+pub enum Wiadomosc {
+    Nosniki(nosniki::Zmiana),
+    Porcja(u32, Vec<Plik>),
+    KoniecListy(u32, std::io::Result<Pominiete>),
+    Proporcje(u32, Vec<(ZdjecieId, f32)>),
+    Podglad(Wynik),
+}
+
+pub struct Kiosk {
+    pub produkty: Vec<Produkt>,
+    pub ekran: Ekran,
+    pub okno: Option<Okno>,
+
+    pub nosniki: Vec<Nosnik>,
+    pub nosnik: Option<Nosnik>,
+    pub odlaczony: bool,
+
+    /// Włożony w trakcie zlecenia, czeka na odpowiedź klienta.
+    pub czeka: Option<Nosnik>,
+    folder_odlozonych: PathBuf,
+    /// Znalezione dla tego nośnika i czas od odłożenia.
+    pub odlozone: Option<(Odlozone, Duration)>,
+    /// Pozycje wracającego zlecenia, których zdjęć lista jeszcze nie podała.
+    do_przywrocenia: HashMap<(String, u64), Vec<(Kanal, Pozycja)>>,
+    przywrocone: bool,
+
+    sesja: u32,
+    /// Przerywa wątki czytające ten nośnik.
+    przerwij: Arc<AtomicBool>,
+    pub zdjecia: Vec<Plik>,
+    /// Szerokość / wysokość każdego zdjęcia. Zero: jeszcze nieznana.
+    proporcje: Vec<f32>,
+    /// Miejsce na ekranie -> numer zdjęcia.
+    pub kolejnosc: Vec<ZdjecieId>,
+    pub sortowanie: Sortowanie,
+    pub lista_gotowa: bool,
+    pub blad_listy: Option<String>,
+    pub pominiete: Pominiete,
+
+    pub formaty: Vec<Kanal>,
+    pub format: usize,
+    pub wybor: Wybor,
+    /// Jedyne zdjęcie, którego ramkę można przesuwać bez przytrzymania.
+    pub aktywne: Option<ZdjecieId>,
+
+    pub gesty: Gesty,
+    palce_listy: HashSet<u32>,
+    pub przewiniecie: f32,
+    ostatnia_klatka: (f64, f32),
+    pub wielkosc: usize,
+    zapas_skali: f32,
+    /// Zdjęcie, którego trzyma się zmiana wielkości, i przewinięcie zaraz po niej.
+    /// Dzięki temu kilka stopni z rzędu nie gubi zdjęcia po drodze.
+    trzymane: Option<(ZdjecieId, f32)>,
+    /// Układ ostatniej narysowanej klatki. Palec trafia w to, co klient widzi.
+    pub siatka: Siatka,
+    siatka_dla: (f32, f32),
+    /// Od kiedy na układ czekają nowo poznane proporcje.
+    nowe_proporcje: Option<f64>,
+    /// Miejsce listy w oknie, ustalane przy rysowaniu.
+    pub pole_listy: Rc<Cell<Bounds<Pixels>>>,
+
+    pub podglady: Podglady,
+    pub kanal: async_channel::Sender<Wiadomosc>,
+    pub pomiar: Option<Pomiar>,
+}
+
+impl Kiosk {
+    pub fn nowy(
+        produkty: Vec<Produkt>,
+        podglady: Podglady,
+        kanal: async_channel::Sender<Wiadomosc>,
+        folder_odlozonych: PathBuf,
+        pomiar: Option<Pomiar>,
+    ) -> Self {
+        Self {
+            produkty,
+            ekran: Ekran::Start,
+            okno: None,
+            nosniki: Vec::new(),
+            nosnik: None,
+            odlaczony: false,
+            czeka: None,
+            folder_odlozonych,
+            odlozone: None,
+            do_przywrocenia: HashMap::new(),
+            przywrocone: false,
+            sesja: 0,
+            przerwij: Arc::default(),
+            zdjecia: Vec::new(),
+            proporcje: Vec::new(),
+            kolejnosc: Vec::new(),
+            sortowanie: Sortowanie::Najnowsze,
+            lista_gotowa: false,
+            blad_listy: None,
+            pominiete: Pominiete::default(),
+            formaty: Vec::new(),
+            format: 0,
+            wybor: Wybor::default(),
+            aktywne: None,
+            gesty: Gesty::default(),
+            palce_listy: HashSet::new(),
+            przewiniecie: 0.0,
+            ostatnia_klatka: (0.0, 0.0),
+            wielkosc: WIELKOSC_NA_START,
+            zapas_skali: 1.0,
+            trzymane: None,
+            siatka: Siatka::default(),
+            siatka_dla: (0.0, 0.0),
+            nowe_proporcje: None,
+            pole_listy: Rc::default(),
+            podglady,
+            kanal,
+            pomiar,
+        }
+    }
+
+    // ---- nośnik i lista zdjęć
+
+    pub fn wiadomosc(&mut self, w: Wiadomosc, window: &mut Window, cx: &mut Context<Self>) {
+        match w {
+            Wiadomosc::Nosniki(zmiana) => self.nowe_nosniki(zmiana, window, cx),
+            Wiadomosc::Porcja(sesja, pliki) if sesja == self.sesja => {
+                let od = self.zdjecia.len();
+                self.zdjecia.extend(pliki);
+                self.proporcje.resize(self.zdjecia.len(), 0.0);
+                self.dopasuj_przywracane(od);
+                self.posortuj();
+            }
+            Wiadomosc::KoniecListy(sesja, wynik) if sesja == self.sesja => {
+                self.lista_gotowa = true;
+                match wynik {
+                    Ok(pominiete) => self.pominiete = pominiete,
+                    Err(e) => self.blad_listy = Some(e.to_string()),
+                }
+                if let Some(p) = &mut self.pomiar {
+                    p.lista(self.zdjecia.len());
+                }
+                self.mierz();
+            }
+            Wiadomosc::Proporcje(sesja, znane) if sesja == self.sesja => {
+                znane.into_iter().for_each(|(id, p)| self.poznaj_proporcje(id, p));
+            }
+            Wiadomosc::Podglad(wynik) => {
+                if let Some((id, p)) = self.podglady.przyjmij(wynik, window, cx) {
+                    self.poznaj_proporcje(id, p);
+                }
+            }
+            Wiadomosc::Porcja(..) | Wiadomosc::KoniecListy(..) | Wiadomosc::Proporcje(..) => {}
+        }
+        cx.notify();
+    }
+
+    fn nowe_nosniki(&mut self, zmiana: nosniki::Zmiana, window: &mut Window, cx: &mut Context<Self>) {
+        let nosniki::Zmiana { nosniki: lista, mut wlozony } = zmiana;
+        let mut od_nowa = None;
+        if let Some(moj) = self.nosnik.clone().filter(|n| n.rodzaj != Rodzaj::Folder) {
+            // Ten sam pendrive w innym gnieździe może dostać inną literę.
+            let teraz = lista.iter().find(|n| **n == moj).or_else(|| lista.iter().find(|n| n.ten_sam(&moj)));
+            if let Some(teraz) = teraz {
+                if self.odlaczony {
+                    self.przenies(&moj, teraz.clone());
+                    self.podglady.ponow_nieczytelne();
+                    // Wyjęty, zanim powstała lista: nie ma czego zachować, czytamy jeszcze raz.
+                    od_nowa = self.blad_listy.is_some().then(|| teraz.clone());
+                    if self.lista_gotowa {
+                        self.mierz();
+                    }
+                }
+                if wlozony.as_ref() == Some(teraz) {
+                    wlozony = None;
+                }
+            }
+            self.odlaczony = teraz.is_none();
+        }
+        if self.czeka.as_ref().is_some_and(|n| !lista.contains(n)) {
+            self.czeka = None;
+            if matches!(self.okno, Some(Okno::NoweZlecenie | Okno::NieOdlozono)) {
+                self.okno = None;
+            }
+        }
+        self.nosniki.retain(|n| n.rodzaj == Rodzaj::Folder);
+        self.nosniki.extend(lista);
+        if let Some(moj) = od_nowa {
+            self.otworz(moj, window, cx);
+        } else if let Some(nowy) = wlozony
+            && self.pomiar.is_none()
+        {
+            let nic_do_stracenia = self.odlaczony && self.wybor.pozycje().next().is_none();
+            if self.ekran == Ekran::Start || nic_do_stracenia {
+                self.otworz(nowy, window, cx);
+            } else {
+                self.czeka = Some(nowy);
+                self.okno = Some(Okno::NoweZlecenie);
+            }
+        }
+    }
+
+    fn przenies(&mut self, skad: &Nosnik, dokad: Nosnik) {
+        if skad.sciezka != dokad.sciezka {
+            for plik in &mut self.zdjecia {
+                if let Ok(reszta) = plik.sciezka.strip_prefix(&skad.sciezka) {
+                    plik.sciezka = dokad.sciezka.join(reszta);
+                }
+            }
+        }
+        self.nosnik = Some(dokad);
+    }
+
+    pub fn otworz(&mut self, nosnik: Nosnik, window: &mut Window, cx: &mut Context<Self>) {
+        self.wyczysc(window, cx);
+        if self.pomiar.is_none() {
+            self.odlozone = odlozone::wczytaj(&self.folder_odlozonych, &nosnik);
+        }
+        self.okno = self.odlozone.is_some().then_some(Okno::Przywrocic);
+        let przerwij = self.przerwij.clone();
+        let (sesja, korzen, kanal) = (self.sesja, nosnik.sciezka.clone(), self.kanal.clone());
+        std::thread::spawn(move || {
+            let porcja = |p| _ = kanal.send_blocking(Wiadomosc::Porcja(sesja, p));
+            let wynik = nosniki::czytaj_liste(&korzen, &przerwij, porcja);
+            _ = kanal.send_blocking(Wiadomosc::KoniecListy(sesja, wynik));
+        });
+        self.nosnik = Some(nosnik);
+        self.ekran = Ekran::Format;
+        cx.notify();
+    }
+
+    /// Koniec zlecenia: następny klient nie może zobaczyć niczego po poprzednim.
+    fn wyczysc(&mut self, window: &mut Window, cx: &mut App) {
+        self.przerwij.store(true, Ordering::Relaxed);
+        self.przerwij = Arc::default();
+        self.sesja += 1;
+        self.podglady.zacznij_od_nowa(window, cx);
+        self.zdjecia.clear();
+        self.proporcje.clear();
+        self.nowe_proporcje = None;
+        self.kolejnosc.clear();
+        self.trzymane = None;
+        self.siatka = Siatka::default();
+        self.czeka = None;
+        self.odlozone = None;
+        self.do_przywrocenia.clear();
+        self.przywrocone = false;
+        self.sortowanie = Sortowanie::Najnowsze;
+        self.lista_gotowa = false;
+        self.blad_listy = None;
+        self.pominiete = Pominiete::default();
+        self.nosnik = None;
+        self.odlaczony = false;
+        self.formaty.clear();
+        self.format = 0;
+        self.wybor.wyczysc();
+        self.aktywne = None;
+        self.gesty = Gesty::default();
+        self.palce_listy.clear();
+        self.przewiniecie = 0.0;
+        self.wielkosc = WIELKOSC_NA_START;
+    }
+
+    fn zakoncz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Klient sam skończył to zlecenie, więc jego odłożona kopia też jest zbędna.
+        if let Some(nosnik) = self.nosnik.as_ref().filter(|_| self.przywrocone) {
+            odlozone::usun(&self.folder_odlozonych, nosnik);
+        }
+        self.wyczysc(window, cx);
+        self.okno = None;
+        self.ekran = Ekran::Start;
+        cx.notify();
+    }
+
+    // ---- pytania i odkładanie zlecenia
+
+    /// Lewy przycisk okna: nic się nie zmienia.
+    pub fn okno_zostan(&mut self, cx: &mut Context<Self>) {
+        match self.okno.take() {
+            Some(Okno::NoweZlecenie | Okno::NieOdlozono) => {
+                self.czeka = None;
+                // Pytanie, które przerwało włożenie nośnika.
+                self.okno = self.odlozone.is_some().then_some(Okno::Przywrocic);
+            }
+            // Odłożone zlecenie zostaje na dysku do końca swoich 24 godzin.
+            Some(Okno::Przywrocic) => self.odlozone = None,
+            Some(Okno::CzyZakonczyc | Okno::Podsumowanie) | None => {}
+        }
+        cx.notify();
+    }
+
+    /// Prawy przycisk okna.
+    pub fn okno_dalej(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.okno {
+            Some(Okno::CzyZakonczyc | Okno::Podsumowanie) => self.zakoncz(window, cx),
+            Some(Okno::NoweZlecenie) if self.odloz().is_err() => self.okno = Some(Okno::NieOdlozono),
+            Some(Okno::NoweZlecenie | Okno::NieOdlozono) => {
+                self.okno = None;
+                if let Some(nowy) = self.czeka.take() {
+                    self.otworz(nowy, window, cx);
+                }
+            }
+            Some(Okno::Przywrocic) => self.przywroc(),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Zapisuje obecny wybór na 24 godziny. Bez wybranych zdjęć nie ma czego odkładać.
+    fn odloz(&self) -> std::io::Result<()> {
+        let Some(nosnik) = &self.nosnik else { return Ok(()) };
+        let mut pozycje: Vec<_> = self
+            .wybor
+            .pozycje()
+            .map(|(id, kanal, p)| Zapisana { plik: self.znak_pliku(id), kanal, pozycja: *p })
+            .collect();
+        // Zdjęcia z przywracanego zlecenia, do których lista jeszcze nie doszła.
+        for (plik, zapisane) in &self.do_przywrocenia {
+            let zapisane = zapisane.iter();
+            pozycje.extend(zapisane.map(|&(kanal, pozycja)| Zapisana { plik: plik.clone(), kanal, pozycja }));
+        }
+        if pozycje.is_empty() {
+            return Ok(());
+        }
+        let zlecenie = Odlozone { formaty: self.formaty.clone(), pozycje };
+        odlozone::zapisz(&self.folder_odlozonych, nosnik, &zlecenie)
+    }
+
+    /// Po czym poznać to samo zdjęcie po ponownym włożeniu nośnika.
+    fn znak_pliku(&self, id: ZdjecieId) -> (String, u64) {
+        let plik = &self.zdjecia[id as usize];
+        let korzen = self.nosnik.as_ref().map(|n| n.sciezka.as_path());
+        let sciezka = korzen.and_then(|k| plik.sciezka.strip_prefix(k).ok()).unwrap_or(&plik.sciezka);
+        (sciezka.to_string_lossy().into_owned(), plik.rozmiar)
+    }
+
+    fn przywroc(&mut self) {
+        self.okno = None;
+        let Some((zlecenie, _)) = self.odlozone.take() else { return };
+        // Od odłożenia zlecenia lista produktów mogła się zmienić.
+        let jest = |kanal: &Kanal| self.produkty.iter().any(|p| p.kanal == *kanal);
+        self.formaty = zlecenie.formaty.into_iter().filter(jest).take(NAJWIECEJ_FORMATOW).collect();
+        self.format = 0;
+        for z in zlecenie.pozycje.into_iter().filter(|z| jest(&z.kanal)) {
+            self.do_przywrocenia.entry(z.plik).or_default().push((z.kanal, z.pozycja));
+        }
+        self.przywrocone = true;
+        self.dopasuj_przywracane(0);
+        if !self.formaty.is_empty() {
+            self.ekran = Ekran::Zdjecia;
+        }
+    }
+
+    /// Wstawia odłożone pozycje dla zdjęć z listy, od numeru `od`.
+    fn dopasuj_przywracane(&mut self, od: usize) {
+        for id in od..self.zdjecia.len() {
+            if self.do_przywrocenia.is_empty() {
+                return;
+            }
+            let id = id as ZdjecieId;
+            for (kanal, pozycja) in self.do_przywrocenia.remove(&self.znak_pliku(id)).unwrap_or_default() {
+                self.wybor.wstaw(id, kanal, pozycja);
+            }
+        }
+    }
+
+    /// Ile zdjęć z odłożonego zlecenia zniknęło z nośnika.
+    pub fn brakuje(&self) -> usize {
+        if self.lista_gotowa && self.blad_listy.is_none() { self.do_przywrocenia.len() } else { 0 }
+    }
+
+    // ---- układ listy
+
+    fn mierz(&self) {
+        let nieznane = self.kolejnosc.iter().filter(|&&id| self.proporcje[id as usize] == 0.0);
+        let nieznane = nieznane.map(|&id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
+        let (sesja, kanal) = (self.sesja, self.kanal.clone());
+        self.podglady.mierz(nieznane, self.przerwij.clone(), move |znane| {
+            kanal.send_blocking(Wiadomosc::Proporcje(sesja, znane)).is_ok()
+        });
+    }
+
+    fn poznaj_proporcje(&mut self, id: ZdjecieId, proporcja: f32) {
+        let stara = &mut self.proporcje[id as usize];
+        if (*stara - proporcja).abs() > 0.005 {
+            *stara = proporcja;
+            self.nowe_proporcje.get_or_insert_with(teraz);
+        }
+    }
+
+    fn uloz(&mut self) {
+        let kotwica = self.siatka.kotwica(self.przewiniecie);
+        let proporcja = |&id: &ZdjecieId| match self.proporcje[id as usize] {
+            0.0 => NIEZNANA_PROPORCJA,
+            znana => znana,
+        };
+        let proporcje: Vec<_> = self.kolejnosc.iter().map(proporcja).collect();
+        self.siatka_dla = (self.szerokosc_listy(), self.wysokosc_listy());
+        self.siatka = self.siatka.odswiezona(&proporcje, self.siatka_dla.0, self.siatka_dla.1, self.wielkosc);
+        self.nowe_proporcje = None;
+        if let Some(k) = kotwica {
+            self.przewiniecie = self.siatka.przewiniecie_do(k);
+        }
+        self.przewiniecie = self.przewiniecie.clamp(0.0, self.siatka.najdalej(self.siatka_dla.1));
+    }
+
+    /// Układa listę od nowa, gdy zmieniło się okno albo doszły proporcje zdjęć.
+    fn uloz_w_razie_potrzeby(&mut self, czas: f64) {
+        let wysokosc = self.wysokosc_listy();
+        let okno = self.siatka_dla != (self.szerokosc_listy(), wysokosc);
+        let zdjecia = self.nowe_proporcje.is_some_and(|od| {
+            let okolica = self.siatka.widoczne(self.przewiniecie - wysokosc, 3.0 * wysokosc);
+            let znane = || {
+                self.kolejnosc[okolica]
+                    .iter()
+                    .all(|&id| self.proporcje[id as usize] != 0.0 || self.podglady.uszkodzone(id))
+            };
+            // Pod palcem, który trzyma zdjęcie, nic nie może się przesunąć.
+            !self.gesty.trzyma() && (czas - od > CZEKAJ_NA_PROPORCJE || znane())
+        });
+        if okno || zdjecia {
+            self.uloz();
+        }
+    }
+
+    fn posortuj(&mut self) {
+        let z = &self.zdjecia;
+        self.kolejnosc = (0..z.len() as ZdjecieId).collect();
+        match self.sortowanie {
+            Sortowanie::Najnowsze => self.kolejnosc.sort_by(|&a, &b| {
+                let (a, b) = (&z[a as usize], &z[b as usize]);
+                b.zmieniony.cmp(&a.zmieniony).then_with(|| a.sciezka.cmp(&b.sciezka))
+            }),
+            Sortowanie::Foldery => {
+                self.kolejnosc.sort_by(|&a, &b| z[a as usize].sciezka.cmp(&z[b as usize].sciezka));
+            }
+        }
+        // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
+        self.gesty = Gesty::default();
+        self.uloz();
+    }
+
+    pub fn ustaw_sortowanie(&mut self, s: Sortowanie, cx: &mut Context<Self>) {
+        if self.sortowanie != s {
+            self.sortowanie = s;
+            self.posortuj();
+            self.przewiniecie = 0.0;
+            cx.notify();
+        }
+    }
+
+    // ---- formaty
+
+    pub fn przelacz_format(&mut self, kanal: Kanal, cx: &mut Context<Self>) {
+        if let Some(i) = self.formaty.iter().position(|&k| k == kanal) {
+            self.formaty.remove(i);
+        } else if self.formaty.len() < NAJWIECEJ_FORMATOW {
+            self.formaty.push(kanal);
+        }
+        self.format = 0;
+        cx.notify();
+    }
+
+    pub fn produkt(&self, kanal: Kanal) -> &Produkt {
+        self.produkty.iter().find(|p| p.kanal == kanal).expect("kanał z listy produktów")
+    }
+
+    pub fn wybrane_produkty(&self) -> Vec<Produkt> {
+        self.formaty.iter().map(|&k| self.produkt(k).clone()).collect()
+    }
+
+    pub fn kanal(&self) -> Kanal {
+        self.formaty[self.format]
+    }
+
+    /// Kadr do pokazania i informacja, czy ustawił go klient. `None`, dopóki nie ma podglądu.
+    pub fn kadr(&self, id: ZdjecieId) -> Option<(Kadr, bool)> {
+        let kanal = self.kanal();
+        if let Some(kadr) = self.wybor.pozycja(id, kanal)?.kadr {
+            return Some((kadr, true));
+        }
+        let zdjecie = self.podglady.daj(id)?.proporcja();
+        let odbitka = self.produkt(kanal).proporcja(zdjecie >= 1.0);
+        Some((Kadr::domyslny(zdjecie, odbitka), false))
+    }
+
+    // ---- lista i dotyk
+
+    fn szerokosc_listy(&self) -> f32 {
+        (f32::from(self.pole_listy.get().size.width) - SUWAK).max(300.0)
+    }
+
+    pub fn wysokosc_listy(&self) -> f32 {
+        f32::from(self.pole_listy.get().size.height)
+    }
+
+    /// Miejsce zdjęcia we współrzędnych całej listy.
+    pub fn miejsce_obrazu(&self, i: usize) -> Option<Prostokat> {
+        let wpis = self.podglady.daj(self.kolejnosc[i])?;
+        Some(siatka::obraz_w_polu(self.siatka.pole(i), wpis.proporcja()))
+    }
+
+    fn cel(&self, x: f32, y: f32) -> Cel {
+        if x >= f32::from(self.pole_listy.get().size.width) - SUWAK {
+            return Cel::Suwak;
+        }
+        let y = y + self.przewiniecie;
+        let Some((nr, czesc)) = self.siatka.traf(x, y) else { return Cel::Tlo };
+        let id = self.kolejnosc[nr];
+        let zaznaczone = self.wybor.pozycja(id, self.kanal()).is_some();
+        match czesc {
+            Czesc::Minus if zaznaczone => Cel::Przycisk { nr, zmiana: -1 },
+            Czesc::Plus if zaznaczone => Cel::Przycisk { nr, zmiana: 1 },
+            _ => {
+                let ramka = self.miejsce_obrazu(nr).zip(self.kadr(id));
+                let ramka = ramka.and_then(|(obraz, (kadr, _))| siatka::uchwyt(obraz, kadr, x, y));
+                Cel::Zdjecie { nr, aktywne: self.aktywne == Some(id), ramka }
+            }
+        }
+    }
+
+    /// Zdarzenie palca. `false`: palec nie dotyczy listy i ma go obsłużyć GPUI.
+    pub fn palec(&mut self, p: Palec, skala: f32, cx: &mut Context<Self>) -> bool {
+        let pozycja = point(px(p.x / skala), px(p.y / skala));
+        if p.faza == Faza::Nacisk {
+            if self.okno.is_some()
+                || self.ekran != Ekran::Zdjecia
+                || !self.pole_listy.get().contains(&pozycja)
+            {
+                return false;
+            }
+            self.palce_listy.insert(p.id);
+        } else if !self.palce_listy.contains(&p.id) {
+            return false;
+        }
+        if matches!(p.faza, Faza::Puszczenie | Faza::Anulowanie) {
+            self.palce_listy.remove(&p.id);
+        }
+        let poczatek = self.pole_listy.get().origin;
+        let (x, y) = (f32::from(pozycja.x - poczatek.x), f32::from(pozycja.y - poczatek.y));
+        let skutki = match p.faza {
+            Faza::Nacisk => {
+                self.trzymane = None;
+                let cel = self.cel(x, y);
+                self.gesty.nacisk(p.id, x, y, p.czas, cel, p.pierwszy)
+            }
+            Faza::Ruch => self.gesty.ruch(p.id, x, y, p.czas),
+            Faza::Puszczenie => self.gesty.puszczenie(p.id, x, y, p.czas),
+            Faza::Anulowanie => {
+                self.gesty.anulowanie(p.id);
+                Vec::new()
+            }
+        };
+        self.zastosuj(skutki);
+        cx.notify();
+        true
+    }
+
+    /// Mysz działa tak samo jak palec, żeby program dało się sprawdzić na zwykłym komputerze.
+    pub fn mysz(&mut self, faza: Faza, x: Pixels, y: Pixels, cx: &mut Context<Self>) {
+        let p = Palec {
+            id: MYSZ,
+            faza,
+            x: x.into(),
+            y: y.into(),
+            czas: teraz(),
+            pierwszy: true,
+        };
+        self.palec(p, 1.0, cx);
+    }
+
+    pub fn kolko(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.gesty.zatrzymaj_rozped();
+        self.przewin(-dy);
+        cx.notify();
+    }
+
+    fn przewin(&mut self, o: f32) {
+        let najdalej = self.siatka.najdalej(self.wysokosc_listy());
+        let chcialo = self.przewiniecie + o;
+        self.przewiniecie = chcialo.clamp(0.0, najdalej);
+        if self.przewiniecie != chcialo {
+            self.gesty.zatrzymaj_rozped();
+        }
+    }
+
+    fn zastosuj(&mut self, skutki: Vec<Skutek>) {
+        for s in skutki {
+            match s {
+                Skutek::Przewin(o) => self.przewin(o),
+                Skutek::Uaktywnij(nr) => self.aktywne = Some(self.kolejnosc[nr]),
+                Skutek::Stukniecie(cel) => self.stukniecie(cel),
+                Skutek::Ramka { nr, uchwyt, dx, dy } => {
+                    let id = self.kolejnosc[nr];
+                    let miejsce = self.miejsce_obrazu(nr);
+                    if let Some((obraz, (kadr, _))) = miejsce.zip(self.kadr(id)) {
+                        let nowy = kadr.przeciagnij(uchwyt, dx / obraz.szer, dy / obraz.wys);
+                        // Ramka przy krawędzi mogła ani drgnąć. Wtedy nadal wysyłamy całe zdjęcie.
+                        if nowy != kadr {
+                            self.wybor.ustaw_kadr(id, self.kanal(), nowy);
+                        }
+                    }
+                }
+                Skutek::Suwak(y) => {
+                    let droga = self.wysokosc_listy() - UCHWYT_SUWAKA;
+                    let czesc = ((y - UCHWYT_SUWAKA / 2.0) / droga.max(1.0)).clamp(0.0, 1.0);
+                    self.przewiniecie = czesc * self.siatka.najdalej(self.wysokosc_listy());
+                }
+                Skutek::Skala { ile, x, y } => {
+                    // Stopnie są całkowite, więc zmiana zbiera się, aż wystarczy na jeden.
+                    self.zapas_skali *= ile;
+                    let nowa = (self.wielkosc as f32 / self.zapas_skali).round() as usize;
+                    if nowa != self.wielkosc {
+                        self.zapas_skali = 1.0;
+                        self.ustaw_wielkosc(nowa, Some((x, y)));
+                    }
+                }
+            }
+        }
+    }
+
+    fn stukniecie(&mut self, cel: Cel) {
+        match cel {
+            Cel::Tlo | Cel::Suwak => self.aktywne = None,
+            Cel::Zdjecie { nr, .. } => {
+                let id = self.kolejnosc[nr];
+                if self.podglady.uszkodzone(id) {
+                    return;
+                }
+                // Stuknięcie nigdy nie kasuje wyboru ani kadru.
+                if self.wybor.pozycja(id, self.kanal()).is_none() {
+                    self.wybor.zmien_sztuki(id, self.kanal(), 1);
+                }
+                self.aktywne = Some(id);
+            }
+            Cel::Przycisk { nr, zmiana } => {
+                let id = self.kolejnosc[nr];
+                self.wybor.zmien_sztuki(id, self.kanal(), zmiana);
+                let zostalo = self.wybor.pozycja(id, self.kanal()).is_some();
+                self.aktywne = zostalo.then_some(id);
+            }
+        }
+    }
+
+    /// Zmienia wielkość podglądów. Zdjęcie spod palców zostaje całe na ekranie, bez palców
+    /// aktywne, a gdy go nie widać, pierwsze, które mieściło się w całości.
+    pub fn ustaw_wielkosc(&mut self, nowa: usize, palce: Option<(f32, f32)>) {
+        let nowa = nowa.clamp(*WIELKOSCI.start(), *WIELKOSCI.end());
+        if nowa == self.wielkosc {
+            return;
+        }
+        let krok = if nowa > self.wielkosc { 1 } else { -1 };
+        let wysokosc = self.wysokosc_listy();
+        let widac = |i: &usize| self.siatka.widac(*i, self.przewiniecie, wysokosc);
+        let widoczne = self.siatka.widoczne(self.przewiniecie, wysokosc).filter(widac);
+        let gora = |i: usize| self.siatka.pole(i).y - self.przewiniecie;
+        let miejsce = |id| widoczne.clone().find(|&i| self.kolejnosc[i] == id);
+        let trzymane = self.trzymane.filter(|&(_, przew)| przew == self.przewiniecie);
+        let zostaje = trzymane
+            .and_then(|(id, _)| miejsce(id))
+            .or_else(|| palce.and_then(|(x, y)| Some(self.siatka.traf(x, y + self.przewiniecie)?.0)))
+            .or_else(|| self.aktywne.and_then(miejsce))
+            .or_else(|| widoczne.clone().find(|&i| gora(i) >= 0.0))
+            .or_else(|| widoczne.clone().next())
+            .map(|i| (i, gora(i)));
+        let przed = self.siatka.clone();
+        self.wielkosc = nowa;
+        self.uloz();
+        // Przy jednakowych zdjęciach sąsiedni stopień bywa taki sam, a przycisk ma zawsze działać.
+        while self.siatka.wyglada_jak(&przed) && WIELKOSCI.contains(&self.wielkosc.saturating_add_signed(krok)) {
+            self.wielkosc = self.wielkosc.saturating_add_signed(krok);
+            self.uloz();
+        }
+        if let Some((i, gora)) = zostaje {
+            let cel = self.siatka.przewiniecie_z_calym(i, gora, wysokosc);
+            self.przewiniecie = cel.clamp(0.0, self.siatka.najdalej(wysokosc));
+            self.trzymane = Some((self.kolejnosc[i], self.przewiniecie));
+        }
+        self.gesty.zatrzymaj_rozped();
+    }
+
+    /// Raz na klatkę, przed rysowaniem listy: rozpęd, przytrzymanie i zamówienie podglądów.
+    /// Zwraca miejsca do narysowania.
+    pub fn klatka(&mut self, window: &mut Window, cx: &mut Context<Self>) -> std::ops::Range<usize> {
+        let czas = teraz();
+        let skutki = self.gesty.tik(czas);
+        self.zastosuj(skutki);
+        if let Some(mut pomiar) = self.pomiar.take() {
+            pomiar.klatka(self, czas, cx);
+            self.pomiar = Some(pomiar);
+        }
+        self.uloz_w_razie_potrzeby(czas);
+        let wysokosc = self.wysokosc_listy();
+        self.przewiniecie = self.przewiniecie.min(self.siatka.najdalej(wysokosc));
+
+        let (kiedy, gdzie) = std::mem::replace(&mut self.ostatnia_klatka, (czas, self.przewiniecie));
+        let predkosc = (self.przewiniecie - gdzie).abs() / (czas - kiedy).clamp(0.001, 1.0) as f32;
+        let szybko = predkosc > SZYBKO;
+        if szybko || self.gesty.trwa() || self.pomiar.is_some() || self.nowe_proporcje.is_some() {
+            window.request_animation_frame();
+        }
+
+        let widoczne = self.siatka.widoczne(self.przewiniecie, wysokosc);
+        let dalej = self.siatka.widoczne(self.przewiniecie + wysokosc, wysokosc);
+        let wczesniej = self.siatka.widoczne((self.przewiniecie - wysokosc).max(0.0), wysokosc);
+        let skala = window.scale_factor();
+        let potrzebne = |i: usize| {
+            let (pole, id) = (self.siatka.pole(i), self.kolejnosc[i]);
+            let proporcja = self.proporcje[id as usize];
+            let obraz = if proporcja == 0.0 { pole } else { siatka::obraz_w_polu(pole, proporcja) };
+            (id, (obraz.szer.max(obraz.wys) * skala) as u32)
+        };
+        let na_ekranie: Vec<_> = widoczne.clone().map(potrzebne).collect();
+        let zapas: Vec<_> =
+            dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
+        let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko };
+        self.podglady.zamow(widok, &self.zdjecia, window, cx);
+        widoczne
+    }
+
+    /// Położenie uchwytu suwaka od góry listy. `None`, gdy wszystko mieści się na ekranie.
+    pub fn uchwyt_suwaka(&self) -> Option<f32> {
+        let najdalej = self.siatka.najdalej(self.wysokosc_listy());
+        let droga = self.wysokosc_listy() - UCHWYT_SUWAKA;
+        (najdalej > 0.0 && droga > 0.0).then_some(self.przewiniecie / najdalej * droga)
+    }
+}
+
+pub fn prostokat(p: Prostokat) -> Bounds<Pixels> {
+    Bounds::new(point(px(p.x), px(p.y)), size(px(p.szer), px(p.wys)))
+}

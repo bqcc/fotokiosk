@@ -1,0 +1,446 @@
+//! Pendrive'y, karty i dyski USB: wykrywanie i lista zdjęć. Wyłącznie odczyt.
+//! Program nigdy nie zapisuje niczego na nośniku klienta.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io,
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+use windows::{
+    Win32::{
+        Foundation::{FILETIME, HANDLE},
+        Storage::FileSystem::{
+            BusTypeUsb, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW,
+            GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        },
+        System::{
+            Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode},
+            IO::DeviceIoControl,
+            Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+            Ioctl::{
+                IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+                STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+            },
+        },
+    },
+    core::PCWSTR,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rodzaj {
+    /// Pendrive albo karta w czytniku.
+    Wymienny,
+    DyskUsb,
+    Plyta,
+    /// Folder podany przy uruchomieniu, do prób.
+    Folder,
+}
+
+#[derive(Clone, Debug)]
+pub struct Nosnik {
+    pub sciezka: PathBuf,
+    pub nazwa: String,
+    pub rodzaj: Rodzaj,
+    /// Odróżnia dwie karty włożone kolejno pod tę samą literę.
+    pub numer_seryjny: u32,
+    pub pojemnosc: u64,
+}
+
+/// Ten sam nośnik to ta sama litera i ten sam numer seryjny. Reszta to opis, który potrafi
+/// się zmienić: napęd płyt podaje inny rozmiar, zanim się rozpędzi.
+impl PartialEq for Nosnik {
+    fn eq(&self, inny: &Self) -> bool {
+        (&self.sciezka, self.numer_seryjny) == (&inny.sciezka, inny.numer_seryjny)
+    }
+}
+
+impl Nosnik {
+    /// Ten sam nośnik, być może pod inną literą.
+    pub fn ten_sam(&self, inny: &Self) -> bool {
+        self == inny || (self.numer_seryjny != 0 && self.numer_seryjny == inny.numer_seryjny)
+    }
+
+    pub fn folder(sciezka: PathBuf) -> Self {
+        let nazwa = sciezka.file_name().unwrap_or(sciezka.as_os_str()).to_string_lossy().into_owned();
+        Self { sciezka, nazwa, rodzaj: Rodzaj::Folder, numer_seryjny: 0, pojemnosc: 0 }
+    }
+}
+
+/// Litery dysków poza systemowym.
+fn litery() -> BTreeSet<char> {
+    let systemowy = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C');
+    let maska = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| maska & (1 << i) != 0)
+        .map(|i| (b'A' + i) as char)
+        .filter(|litera| !litera.eq_ignore_ascii_case(&systemowy))
+        .collect()
+}
+
+/// Nośnik gotowy do odczytu. Czytnik kart stale trzyma litery także bez kart, dlatego
+/// liczy się dopiero dysk, który daje się odczytać. Uśpiony napęd albo uszkodzona karta
+/// potrafią zatrzymać to pytanie na wiele sekund.
+fn sprawdz_dysk(litera: char) -> Option<Nosnik> {
+    const WYMIENNY: u32 = 2;
+    const STALY: u32 = 3;
+    const PLYTA: u32 = 5;
+    // Bez tego Windows potrafi pokazać okno „Włóż dysk do stacji”.
+    unsafe { _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, None) };
+    let korzen = format!("{litera}:\\");
+    let w = szeroki(&korzen);
+    let w = PCWSTR(w.as_ptr());
+    let rodzaj = match unsafe { GetDriveTypeW(w) } {
+        WYMIENNY => Rodzaj::Wymienny,
+        PLYTA => Rodzaj::Plyta,
+        // Duże dyski USB Windows zgłasza jako stałe. Dyski wewnętrzne pomijamy.
+        STALY if podlaczony_przez_usb(litera) => Rodzaj::DyskUsb,
+        _ => return None,
+    };
+    let mut nazwa = [0u16; 64];
+    let mut numer_seryjny = 0;
+    unsafe { GetVolumeInformationW(w, Some(&mut nazwa), Some(&mut numer_seryjny), None, None, None) }
+        .ok()?;
+    let mut pojemnosc = 0;
+    unsafe { _ = GetDiskFreeSpaceExW(w, None, Some(&mut pojemnosc), None) };
+    let dlugosc = nazwa.iter().position(|&c| c == 0).unwrap_or(nazwa.len());
+    Some(Nosnik {
+        sciezka: korzen.into(),
+        nazwa: String::from_utf16_lossy(&nazwa[..dlugosc]),
+        rodzaj,
+        numer_seryjny,
+        pojemnosc,
+    })
+}
+
+fn podlaczony_przez_usb(litera: char) -> bool {
+    // Prawa dostępu 0: tylko pytanie o urządzenie, bez czytania danych.
+    let dysk = OpenOptions::new().access_mode(0).open(format!(r"\\.\{litera}:"));
+    let Ok(dysk) = dysk else { return false };
+    let pytanie = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    // Opis ma zmienną długość; na końcu są napisy, których nie potrzebujemy.
+    #[repr(C, align(8))]
+    struct Bufor([u8; 1024]);
+    let mut bufor = Bufor([0; 1024]);
+    let mut dlugosc = 0;
+    let wynik = unsafe {
+        DeviceIoControl(
+            HANDLE(dysk.as_raw_handle()),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const pytanie).cast()),
+            size_of_val(&pytanie) as u32,
+            Some(bufor.0.as_mut_ptr().cast()),
+            bufor.0.len() as u32,
+            Some(&mut dlugosc),
+            None,
+        )
+    };
+    wynik.is_ok()
+        && dlugosc as usize >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()
+        && unsafe { &*bufor.0.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>() }.BusType == BusTypeUsb
+}
+
+fn szeroki(tekst: &str) -> Vec<u16> {
+    std::ffi::OsStr::new(tekst).encode_wide().chain([0]).collect()
+}
+
+pub struct Zmiana {
+    pub nosniki: Vec<Nosnik>,
+    /// Nośnik, który ktoś właśnie włożył. Zastany przy starcie programu się nie liczy.
+    pub wlozony: Option<Nosnik>,
+}
+
+#[derive(Default)]
+struct Dysk {
+    /// `None`: jeszcze nie wiadomo, co w nim jest.
+    stan: Option<Option<Nosnik>>,
+    sprawdzany: bool,
+}
+
+/// Co sekundę sprawdza dyski i zgłasza każdą zmianę. Kończy się, gdy `zmiana` zwróci `false`.
+/// Każdy dysk ma własny wątek, żeby jeden powolny nie wstrzymywał pozostałych.
+pub fn obserwuj(zmiana: impl FnMut(Zmiana) -> bool + Send + 'static) {
+    thread::spawn(move || obserwuj_dyski(litery, sprawdz_dysk, Duration::from_secs(1), zmiana));
+}
+
+fn obserwuj_dyski(
+    litery: impl Fn() -> BTreeSet<char>,
+    sprawdz: impl Fn(char) -> Option<Nosnik> + Clone + Send + 'static,
+    przerwa: Duration,
+    mut zmiana: impl FnMut(Zmiana) -> bool,
+) {
+    let (nadaj, wyniki) = mpsc::channel();
+    let mut dyski = BTreeMap::<char, Dysk>::new();
+    let mut start = true;
+    let nosniki = |dyski: &BTreeMap<char, Dysk>| -> Vec<Nosnik> {
+        dyski.values().filter_map(|d| d.stan.clone().flatten()).collect()
+    };
+    loop {
+        let litery = litery();
+        let bylo = nosniki(&dyski).len();
+        dyski.retain(|litera, _| litery.contains(litera));
+        let sa = nosniki(&dyski);
+        if sa.len() != bylo && !zmiana(Zmiana { nosniki: sa, wlozony: None }) {
+            return;
+        }
+        for litera in litery {
+            // Litera, która doszła w trakcie pracy, to nowo podłączony dysk.
+            let nowy = || Dysk { stan: if start { None } else { Some(None) }, sprawdzany: false };
+            let dysk = dyski.entry(litera).or_insert_with(nowy);
+            if !std::mem::replace(&mut dysk.sprawdzany, true) {
+                let (nadaj, sprawdz) = (nadaj.clone(), sprawdz.clone());
+                thread::spawn(move || nadaj.send((litera, sprawdz(litera))));
+            }
+        }
+        start = false;
+        let nastepny_obieg = Instant::now() + przerwa;
+        while let Ok((litera, wynik)) =
+            wyniki.recv_timeout(nastepny_obieg.saturating_duration_since(Instant::now()))
+        {
+            let Some(dysk) = dyski.get_mut(&litera) else { continue };
+            dysk.sprawdzany = false;
+            let poprzednio = dysk.stan.replace(wynik.clone());
+            if poprzednio.as_ref().and_then(Option::as_ref) == wynik.as_ref() {
+                continue;
+            }
+            let wlozony = if poprzednio.is_some() { wynik } else { None };
+            if !zmiana(Zmiana { nosniki: nosniki(&dyski), wlozony }) {
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Plik {
+    pub sciezka: PathBuf,
+    pub rozmiar: u64,
+    pub zmieniony: SystemTime,
+}
+
+/// Dzień według zegara komputera: rok, miesiąc, dzień.
+pub fn dzien(czas: SystemTime) -> Option<(u16, u16, u16)> {
+    // FILETIME liczy setki nanosekund od 1601 roku.
+    const OD_1601_DO_1970: u64 = 11_644_473_600;
+    let od_1970 = czas.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    let t = (od_1970 + OD_1601_DO_1970) * 10_000_000;
+    let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    let (mut utc, mut lokalny) = Default::default();
+    unsafe {
+        FileTimeToSystemTime(&t, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut lokalny).ok()?;
+    }
+    Some((lokalny.wYear, lokalny.wMonth, lokalny.wDay))
+}
+
+/// Czego nie pokazujemy klientowi i dlaczego.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pominiete {
+    /// Zdjęcia w formatach, których program jeszcze nie czyta: rozszerzenie i liczba.
+    pub nieobslugiwane: BTreeMap<String, usize>,
+    /// Foldery, których nie dało się otworzyć.
+    pub foldery: usize,
+}
+
+const OBSLUGIWANE: [&str; 9] = ["jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "webp"];
+const ZDJECIA_NA_POZNIEJ: [&str; 15] = [
+    "heic", "heif", "avif", "pdf", "gif", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
+    "jp2", "jxl",
+];
+const PORCJA: usize = 500;
+
+/// Przegląda cały nośnik i oddaje zdjęcia porcjami, żeby ekran nie czekał na koniec.
+/// Błąd dotyczy tylko samego nośnika; kłopot z jednym folderem trafia do `Pominiete`.
+pub fn czytaj_liste(
+    korzen: &Path,
+    przerwij: &AtomicBool,
+    mut porcja: impl FnMut(Vec<Plik>),
+) -> io::Result<Pominiete> {
+    let mut pominiete = Pominiete::default();
+    let mut bufor = Vec::new();
+    let mut foldery = vec![korzen.to_path_buf()];
+    while let Some(folder) = foldery.pop() {
+        let wpisy = match std::fs::read_dir(&folder) {
+            Ok(wpisy) => wpisy,
+            Err(e) if folder == korzen => return Err(e),
+            Err(_) => {
+                pominiete.foldery += 1;
+                continue;
+            }
+        };
+        for wpis in wpisy {
+            if przerwij.load(Ordering::Relaxed) {
+                return Ok(pominiete);
+            }
+            let Ok(wpis) = wpis else {
+                pominiete.foldery += 1;
+                break;
+            };
+            // Na Windows te dane są już w wyniku listowania, bez osobnego odczytu pliku.
+            let Ok(dane) = wpis.metadata() else { continue };
+            let ukryty = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+            let nazwa = wpis.file_name();
+            let nazwa = nazwa.to_string_lossy();
+            // Nazwa od kropki: pliki pomocnicze macOS i kosze Androida.
+            if dane.file_attributes() & ukryty != 0 || nazwa.starts_with('.') {
+                continue;
+            }
+            if dane.is_dir() {
+                if !["$recycle.bin", "system volume information"]
+                    .contains(&nazwa.to_lowercase().as_str())
+                {
+                    foldery.push(wpis.path());
+                }
+                continue;
+            }
+            let Some((_, rozszerzenie)) = nazwa.rsplit_once('.') else { continue };
+            let rozszerzenie = rozszerzenie.to_ascii_lowercase();
+            if dane.len() == 0 {
+                continue;
+            }
+            if OBSLUGIWANE.contains(&rozszerzenie.as_str()) {
+                bufor.push(Plik {
+                    sciezka: wpis.path(),
+                    rozmiar: dane.len(),
+                    zmieniony: dane.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                });
+                if bufor.len() == PORCJA {
+                    porcja(std::mem::take(&mut bufor));
+                }
+            } else if ZDJECIA_NA_POZNIEJ.contains(&rozszerzenie.as_str()) {
+                *pominiete.nieobslugiwane.entry(rozszerzenie).or_default() += 1;
+            }
+        }
+    }
+    if !bufor.is_empty() {
+        porcja(bufor);
+    }
+    Ok(pominiete)
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+    use std::{
+        fs,
+        sync::{Arc, Mutex, atomic::AtomicUsize},
+    };
+
+    #[test]
+    fn lista_pomija_smieci_i_liczy_nieobslugiwane() {
+        let korzen = std::env::temp_dir().join(format!("nosniki-test-{}", std::process::id()));
+        let zapisz = |n: &str, t: &[u8]| {
+            let p = korzen.join(n);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, t).unwrap();
+        };
+        for i in 0..1203 {
+            zapisz(&format!("DCIM/100/IMG_{i:04}.JPG"), b"x");
+        }
+        zapisz("Ślub żółć/zdjęcie.jpeg", b"x");
+        zapisz("skan.TIF", b"x");
+        zapisz("pusty.jpg", b"");
+        zapisz("._IMG_0001.JPG", b"x");
+        zapisz(".thumbnails/1.jpg", b"x");
+        zapisz("$RECYCLE.BIN/2.jpg", b"x");
+        zapisz("telefon.HEIC", b"x");
+        zapisz("film.mp4", b"x");
+        zapisz("notatka.txt", b"x");
+        let mut porcje = Vec::new();
+        let stop = AtomicBool::new(false);
+        let pominiete = czytaj_liste(&korzen, &stop, |p| porcje.push(p)).unwrap();
+        assert_eq!(porcje.iter().map(Vec::len).collect::<Vec<_>>(), [500, 500, 205]);
+        assert_eq!(pominiete.nieobslugiwane, BTreeMap::from([("heic".into(), 1)]));
+        assert!(porcje.iter().flatten().all(|p| p.zmieniony > SystemTime::UNIX_EPOCH));
+        let stop = AtomicBool::new(true);
+        czytaj_liste(&korzen, &stop, |_| panic!("miało być przerwane")).unwrap();
+        fs::remove_dir_all(&korzen).unwrap();
+        assert!(czytaj_liste(&korzen, &AtomicBool::new(false), |_| {}).is_err());
+    }
+
+    #[test]
+    fn dzien_ze_znacznika_czasu() {
+        // 24.12.2026 12:00 UTC: ten sam dzień w każdej strefie od -12 do +11 godzin.
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_113_600);
+        assert_eq!(dzien(t), Some((2026, 12, 24)));
+    }
+
+    #[test]
+    fn dysk_systemowy_nigdy_nie_jest_nosnikiem() {
+        let systemowy = std::env::var("SystemDrive").unwrap().to_uppercase();
+        assert!(!litery().contains(&systemowy.chars().next().unwrap()));
+    }
+
+    /// Udawane dyski: E ma kartę od początku, F jest pusty, G zawiesza się na długo.
+    #[test]
+    fn wkladanie_wyjmowanie_i_zawieszony_dysk() {
+        let karta = |litera: char, numer_seryjny| Nosnik {
+            sciezka: format!("{litera}:\\").into(),
+            nazwa: String::new(),
+            rodzaj: Rodzaj::Wymienny,
+            numer_seryjny,
+            pojemnosc: 1,
+        };
+        let stan = Arc::new(Mutex::new(BTreeMap::from([('E', Some(karta('E', 1))), ('F', None), ('G', None)])));
+        let (nadaj, zmiany) = mpsc::channel();
+        let (do_liter, do_sprawdzania) = (stan.clone(), stan.clone());
+        let sprawdzenia_f = Arc::new(AtomicUsize::new(0));
+        let licznik = sprawdzenia_f.clone();
+        thread::spawn(move || {
+            obserwuj_dyski(
+                move || do_liter.lock().unwrap().keys().copied().collect(),
+                move |litera| {
+                    if litera == 'G' {
+                        thread::sleep(Duration::from_secs(60));
+                    }
+                    if litera == 'F' {
+                        licznik.fetch_add(1, Ordering::SeqCst);
+                    }
+                    do_sprawdzania.lock().unwrap().get(&litera).cloned().flatten()
+                },
+                Duration::from_millis(20),
+                move |z: Zmiana| nadaj.send((z.nosniki, z.wlozony)).is_ok(),
+            )
+        });
+        let nastepna = || zmiany.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Karta zastana przy starcie jest na liście, ale nie zaczyna zlecenia.
+        assert_eq!(nastepna(), (vec![karta('E', 1)], None));
+        // Drugie sprawdzenie F zaczyna się dopiero po przyjęciu wyniku pierwszego. Wcześniej
+        // włożona karta byłaby słusznie uznana za zastaną.
+        while sprawdzenia_f.load(Ordering::SeqCst) < 2 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Włożona do pustego gniazda, mimo że G wciąż nie odpowiada.
+        stan.lock().unwrap().insert('F', Some(karta('F', 2)));
+        assert_eq!(nastepna(), (vec![karta('E', 1), karta('F', 2)], Some(karta('F', 2))));
+        // Podmieniona karta pod tą samą literą.
+        stan.lock().unwrap().insert('E', Some(karta('E', 3)));
+        assert_eq!(nastepna(), (vec![karta('E', 3), karta('F', 2)], Some(karta('E', 3))));
+        // Pendrive z nową literą, potem wyjęty razem z nią.
+        stan.lock().unwrap().insert('H', Some(karta('H', 4)));
+        assert_eq!(nastepna().1, Some(karta('H', 4)));
+        stan.lock().unwrap().remove(&'H');
+        assert_eq!(nastepna(), (vec![karta('E', 3), karta('F', 2)], None));
+        // Ten sam nośnik podał inny rozmiar: to nie jest zmiana.
+        stan.lock().unwrap().insert('F', Some(Nosnik { pojemnosc: 2, ..karta('F', 2) }));
+        assert!(zmiany.recv_timeout(Duration::from_millis(200)).is_err());
+        stan.lock().unwrap().insert('F', None);
+        assert_eq!(nastepna(), (vec![karta('E', 3)], None));
+        assert!(zmiany.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+}

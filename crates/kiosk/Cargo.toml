@@ -1,0 +1,16 @@
+[package]
+name = "kiosk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rdzen.workspace = true
+obraz.workspace = true
+nosniki.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+raw-window-handle.workspace = true
+windows.workspace = true
+async-channel.workspace = true
+image.workspace = true

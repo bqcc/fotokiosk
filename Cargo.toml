@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/rdzen", "crates/obraz", "crates/nosniki", "crates/kiosk"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+rdzen = { path = "crates/rdzen" }
+obraz = { path = "crates/obraz" }
+nosniki = { path = "crates/nosniki" }
+# GPUI jest przed wersja 1.0: wersja zablokowana, zmiana tylko swiadomie.
+gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui_platform = { version = "=0.3.0", default-features = false }
+turbojpeg = "1.6"
+fast_image_resize = "6.2"
+kamadak-exif = "0.6"
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff", "gif", "webp"] }
+raw-window-handle = "0.6"
+async-channel = "2"
+
+[workspace.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Ioctl",
+    "Win32_System_IO",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# Podglady maja byc szybkie takze w wersji roboczej.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
