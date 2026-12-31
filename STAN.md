@@ -6,7 +6,8 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 
 ## Co działa
 
-- Wykrywanie pendrive'ów, kart i dysków USB, lista zdjęć, podglądy JPG, PNG, TIFF, BMP i WebP.
+- Wykrywanie pendrive'ów, kart, dysków USB i telefonów, lista zdjęć, podglądy JPG, PNG, TIFF, BMP i WebP.
+- Telefon albo aparat podłączony kablem działa jak każdy inny nośnik: foldery, filtr, wysyłanie i odkładanie zlecenia. Lista zaczyna się od zdjęć z aparatu. Gdy telefon jest zablokowany albo tylko się ładuje, ekran startowy mówi, co zrobić, a po odblokowaniu zdjęcia otwierają się same.
 - Formaty i ceny z plików CSV, do 4 formatów naraz. Nowy format albo papier wystarczy dopisać do CSV: lista i podgląd same go pokażą.
 - Wybór formatu ma dwie zakładki. „Lista” (domyślna) to tabela: format, papiery bez ramki, papiery z białą ramką. „Podgląd rzeczywisty” pokazuje odbitki w prawdziwej wielkości, od najmniejszej, przesuwane palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery.
 - Lista zdjęć przewijana palcem, 7 wielkości, szczypanie.
@@ -24,7 +25,7 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - Wysyłanie: podsumowanie, pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, przeglądu wybranych (okno podsumowania nie zawsze pokazuje miniatury i będzie zmieniane później), ostrzeżenia o małej rozdzielczości, HEIC, telefonów, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, przeglądu wybranych (okno podsumowania nie zawsze pokazuje miniatury i będzie zmieniane później), ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -54,16 +55,37 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 
 ## Czego nie sprawdzono
 
+Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, są dobre. Skala zależy od ekranu 52,5 x 29,6 cm (23,8 cala) w 1920x1080, bez rozciągania obrazu.
+
 - **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
 - Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
 - Wyjęcia prawdziwego nośnika w trakcie wysyłania.
-- **Wielkości 1:1 z linijką na kiosku.** Skala jest wyliczona z wymiarów ekranu podanych przez właściciela (52,5 x 29,6 cm, czyli panel 23,8 cala). Odbitka 10x15 na ekranie ma mieć 10,0 x 15,2 cm. Ekran w Windows musi mieć 1920x1080, bez rozciągania obrazu.
 - Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
 - Wydruku z białymi paskami i z ramką ustawioną w poprzek zdjęcia na prawdziwej maszynie.
 - Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania i skrótów „13x18BR”.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych. Zapisu kopii zdjęć pilnuje test, ale odłożenia zlecenia z kopią i powrotu do niego nie próbowano w oknie programu.
-- Wolnych nośników i prawdziwych telefonów.
+- Wolnych nośników.
+- **iPhone'a i telefonów innych niż jeden Xiaomi.** Zachowania, których Xiaomi nie pokazał (zawieszenie, inne numery plików po ponownym podłączeniu, rozmiar pliku inny niż na liście), sprawdzają tylko testy na udawanym telefonie. iPhone ustawiony na „Zachowaj oryginały” oddaje HEIC, a tych program jeszcze nie czyta: pokazuje ich liczbę w komunikacie.
+- **Otwarcia zdjęć po podłączeniu telefonu na ekranie startowym.** Mają się otworzyć same, ale w oknie kiosku tego jeszcze nie widziano. Reszta drogi jest sprawdzona 31.12.2026 na Xiaomi: ekran „Odblokuj telefon”, wybór zdjęć, odpięcie telefonu w trakcie wybierania na 25 s, powrót i zlecenie z trzech zdjęć zapisane do folderu, bez wysyłki do maszyny.
+
+## Telefony
+
+- `crates/nosniki/src/wpd.rs` rozmawia z Windows (WPD, czyli MTP i PTP), `telefon.rs` robi z telefonu nośnik. Program niczego w telefonie nie zmienia. Lista i całe pliki idą z połączenia tylko do odczytu. Osobne połączenie służy wyłącznie do polecenia „podaj fragment pliku”, bo Windows nie przepuszcza go przez tamto.
+- Telefon robi jedną rzecz naraz, więc ma jeden wątek i kolejkę. Zdjęcia widoczne na ekranie mają pierwszeństwo przed listą. Po 25 s ciszy program uznaje, że telefon się zawiesił, i łączy się od nowa.
+- Numery plików zmieniają się po każdym podłączeniu. Program pamięta ścieżki i sam znajduje nowe numery, dlatego wybór klienta przeżywa odłączenie kabla.
+- Opisy plików idą całymi folderami naraz. Pytanie o każdy plik osobno trwało 7 ms na zdjęcie. Zostało jako droga zapasowa dla urządzeń, które inaczej nie umieją.
+- iPhone zamienia HEIC na JPG dopiero przy odczycie i podaje wtedy zły rozmiar. Takie zdjęcie przed drukiem jest czytane dwa razy i musi wyjść tak samo długie.
+- **Niedoczytanego pliku nie zamykać.** Windows anuluje wtedy odczyt. Na Xiaomi trwa to 330 ms, dłużej niż przeczytanie całego pliku, i najpewniej to zawiesiło telefon 31.12.2026 o 10:38: po piętnastym anulowaniu zamilkł na 5 s, rozłączył się z USB i wrócił po ćwierć sekundy bez dostępu do plików. Kolejne 387 anulowań już tego nie wywołało, więc pewności nie ma. Obecny odczyt niczego nie anuluje: 1766 zdjęć na jednym połączeniu bez błędu i rozłączenia. Początek zdjęcia (miniatura, wymiary) bierze polecenie GetPartialObject w 7 ms. Urządzenie, które go nie zna, oddaje cały plik. iPhone zawsze oddaje cały plik, bo fragment mógłby pochodzić z wersji HEIC.
+- Pomijane są `Android/data`, `Android/obb`, foldery od kropki i naklejki.
+
+Sprawdzenie dowolnego telefonu, bez wypisywania nazw plików:
+
+```powershell
+cargo run --release -p nosniki --example telefon
+```
+
+Z `-- 2000` na końcu czyta do 2000 zdjęć, czyli kilka minut bez przerwy. Rozłączenia (1002) i anulowane odczyty (1004) zapisuje dziennik Windows `Microsoft-Windows-WPD-MTPClassDriver/Operational`.
 
 ## Wygląd
 
@@ -118,6 +140,7 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 
 ### Pułapki
 
+- **Telefon nie ma litery dysku ani plików.** Jego zdjęcia mają ścieżki `telefon:\…`, więc `File::open` ich nie otworzy. Wszystko z nośnika czytać przez `nosniki::otworz`, `wczytaj` i `wczytaj_do_druku`.
 - **GPUI pokazuje naciśnięcie dopiero po oderwaniu palca**, więc na ekranie dotykowym `.active()` nic nie daje. Dlatego każdy element do naciskania dodaje `.child(miejsce(id, przewijany))` i pyta o `wcisniety(&id, cx)`. `Przycisk` i `zakladka` robią to same.
 - **Okno nad ekranem** musi wywołać `zapomnij_miejsca()`, inaczej palec naciska przyciski pod spodem. Tak robi `nakladka`, więc nowe okno wystarczy dopisać w niej.
 - **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `NARZEDZIA` i `ROG` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.

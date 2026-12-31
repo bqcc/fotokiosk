@@ -306,12 +306,12 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Etap | Zakres | Gotowe, gdy |
 |---|---|---|
 | **1. Podstawowa aplikacja** (zrobione 30.12.2026) | Nośniki, lista i podglądy zdjęć, formaty i ceny z CSV, siatka z dotykiem, zaznaczanie, sztuki, ramka kadru. **Bez portu 1069 i bez zleceń** | Przewijanie 5000 zdjęć jest płynne, ramka zachowuje się jak w części 6 |
-| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Zostało: obejrzenie wyglądu na kiosku, sprawdzenie wielkości 1:1 linijką, szybkość z wolnym nośnikiem, odczyt z prawdziwego Androida i iPhone'a | Cele z części 7 zmierzone |
+| **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Płynność i wielkość 1:1 potwierdzone 31.12.2026. Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** | Przegląd wybranych. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki na liście, pełny kadr z białymi paskami. Zostało: obracanie ramki i powiększenie na pełnym ekranie | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
-| **7. Telefony i formaty** | Android z podziałem, iPhone, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
+| **7. Telefony i formaty** (w toku) | Zrobione: odczyt telefonów i aparatów przez kabel (31.12.2026). Zostało: podział zdjęć z Androida na grupy, próba z iPhone'em, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
 | **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
 | **9. Wdrożenie** | Próba bez druku, jedna odbitka, przejście na stałe według dokumentu 10 z paczki | Każdy druk za osobną zgodą. SPC zostaje zainstalowany jako droga powrotu |
 

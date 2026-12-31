@@ -54,7 +54,7 @@ Do każdego można dodać `--dane <folder>`. Serwer nie ma domyślnego portu ani
 |---|---|
 | `crates/rdzen` | produkty, ceny, kadr, wybór, układ zdjęć, gesty. Bez ekranu i dysku |
 | `crates/obraz` | podglądy zdjęć i pliki JPG do druku |
-| `crates/nosniki` | wykrywanie nośników i lista zdjęć, tylko odczyt |
+| `crates/nosniki` | wykrywanie nośników i telefonów, lista zdjęć i odczyt plików. Tylko odczyt |
 | `crates/zlecenia` | konto, licznik, `order.xml`, foldery zleceń |
 | `crates/maszyna` | rozmowa z maszyną. W `testy` są nagrane bajty, z którymi porównują testy |
 | `crates/kiosk-serwer` | program wydający zlecenia, archiwum na 14 dni, dziennik |

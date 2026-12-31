@@ -13,9 +13,7 @@ use image::{ImageDecoder, metadata::Orientation};
 use jiff::civil::DateTime;
 use std::{
     fmt,
-    fs::File,
     io::{self, BufRead, BufReader, Cursor, Read, Seek},
-    path::Path,
     sync::{Mutex, MutexGuard},
 };
 use turbojpeg::{Colorspace, Decompressor, PixelFormat, ScalingFactor};
@@ -64,11 +62,10 @@ fn wada(e: impl fmt::Display) -> Blad {
 }
 
 const NAJWIECEJ_PAMIECI: usize = 1 << 30;
-const NAJWIEKSZY_PLIK: u64 = 512 << 20;
 
 /// Miniatura z EXIF. `None`, gdy plik jej nie ma albo nie można jej ufać.
-pub fn szybki(plik: &Path) -> Result<Option<Podglad>, Blad> {
-    let mut plik = BufReader::with_capacity(64 << 10, File::open(plik)?);
+pub fn szybki(plik: impl Read + Seek) -> Result<Option<Podglad>, Blad> {
+    let mut plik = BufReader::with_capacity(64 << 10, plik);
     let Some(naglowek) = naglowek_jpg(&mut plik)? else { return Ok(None) };
     let Some(miniatura) = naglowek.exif.miniatura else { return Ok(None) };
     let (szer, wys) = naglowek.wymiary;
@@ -91,8 +88,8 @@ pub fn szybki(plik: &Path) -> Result<Option<Podglad>, Blad> {
 }
 
 /// Szerokość / wysokość po obrocie, z samego początku pliku. `None`: nie da się ustalić.
-pub fn proporcja(plik: &Path) -> Result<Option<f32>, Blad> {
-    let mut czytnik = BufReader::with_capacity(16 << 10, File::open(plik)?);
+pub fn proporcja(plik: impl Read + Seek) -> Result<Option<f32>, Blad> {
+    let mut czytnik = BufReader::with_capacity(16 << 10, plik);
     let (wymiary, obrot) = if czytnik.fill_buf()?.starts_with(&[0xFF, 0xD8]) {
         match naglowek_jpg(&mut czytnik)? {
             Some(n) => (n.wymiary, n.exif.obrot),
@@ -110,19 +107,6 @@ pub fn proporcja(plik: &Path) -> Result<Option<f32>, Blad> {
 fn na_bok(obrot: Orientation) -> bool {
     use Orientation::*;
     matches!(obrot, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
-}
-
-/// Cały plik do pamięci. Osobno od [`dokladny`], żeby odczyty z jednego nośnika szły
-/// po kolei, a rozpakowywanie równolegle.
-pub fn wczytaj(plik: &Path) -> Result<Vec<u8>, Blad> {
-    let mut plik = File::open(plik)?;
-    let rozmiar = plik.metadata()?.len();
-    if rozmiar > NAJWIEKSZY_PLIK {
-        return Err(wada("plik większy niż 512 MB"));
-    }
-    let mut dane = Vec::with_capacity(rozmiar as usize);
-    plik.read_to_end(&mut dane)?;
-    Ok(dane)
 }
 
 /// Podgląd z całego pliku, dłuższy bok ma najwyżej `bok` pikseli.
@@ -435,6 +419,15 @@ impl Obraz {
 #[cfg(test)]
 mod testy {
     use super::*;
+    use std::{fs::File, path::Path};
+
+    fn szybki(plik: &Path) -> Result<Option<Podglad>, Blad> {
+        super::szybki(File::open(plik)?)
+    }
+
+    fn proporcja(plik: &Path) -> Result<Option<f32>, Blad> {
+        super::proporcja(File::open(plik)?)
+    }
 
     /// 3 x 2 piksele, każdy inny.
     fn probny() -> image::DynamicImage {
@@ -442,7 +435,7 @@ mod testy {
     }
 
     fn dokladny(plik: &Path, bok: u32) -> Result<Podglad, Blad> {
-        super::dokladny(wczytaj(plik)?, bok)
+        super::dokladny(std::fs::read(plik)?, bok)
     }
 
     #[test]

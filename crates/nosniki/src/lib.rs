@@ -1,10 +1,16 @@
-//! Pendrive'y, karty i dyski USB: wykrywanie i lista zdjęć. Wyłącznie odczyt.
-//! Program nigdy nie zapisuje niczego na nośniku klienta.
+//! Pendrive'y, karty, dyski USB i telefony: wykrywanie, lista zdjęć i odczyt plików.
+//! Wyłącznie odczyt. Program nigdy nie zapisuje niczego na nośniku klienta.
+//!
+//! Pliki z nośnika otwierać tylko przez [`otworz`], [`wczytaj`] i [`wczytaj_do_druku`], bo
+//! zdjęć z telefonu nie ma na żadnym dysku.
+
+mod telefon;
+mod wpd;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::OpenOptions,
-    io,
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -44,6 +50,8 @@ pub enum Rodzaj {
     Wymienny,
     DyskUsb,
     Plyta,
+    /// Telefon albo aparat podłączony kablem. Nie ma litery dysku.
+    Telefon,
     /// Folder podany przy uruchomieniu, do prób.
     Folder,
 }
@@ -58,7 +66,7 @@ pub struct Nosnik {
     pub pojemnosc: u64,
 }
 
-/// Ten sam nośnik to ta sama litera i ten sam numer seryjny. Reszta to opis, który potrafi
+/// Ten sam nośnik to ta sama litera (albo gniazdo telefonu) i ten sam numer seryjny. Reszta to opis, który potrafi
 /// się zmienić: napęd płyt podaje inny rozmiar, zanim się rozpędzi.
 impl PartialEq for Nosnik {
     fn eq(&self, inny: &Self) -> bool {
@@ -159,67 +167,111 @@ fn szeroki(tekst: &str) -> Vec<u16> {
     std::ffi::OsStr::new(tekst).encode_wide().chain([0]).collect()
 }
 
+/// Miejsce, w którym może być nośnik.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Miejsce {
+    Dysk(char),
+    /// Nazwa urządzenia w Windows.
+    Telefon(String),
+}
+
+fn miejsca() -> BTreeSet<Miejsce> {
+    let telefony = telefon::podlaczone().into_iter().map(Miejsce::Telefon);
+    litery().into_iter().map(Miejsce::Dysk).chain(telefony).collect()
+}
+
+/// Co jest w jednym z miejsc.
+#[derive(Clone, Debug, PartialEq)]
+enum Stan {
+    Pusty,
+    /// Telefon jest podłączony, ale nie pokazuje zdjęć: zablokowany albo bez zgody właściciela.
+    Czeka(String),
+    Gotowy(Nosnik),
+}
+
+fn sprawdz(miejsce: Miejsce) -> Stan {
+    match miejsce {
+        Miejsce::Dysk(litera) => sprawdz_dysk(litera).map_or(Stan::Pusty, Stan::Gotowy),
+        Miejsce::Telefon(id) => telefon::sprawdz(&id),
+    }
+}
+
 pub struct Zmiana {
     pub nosniki: Vec<Nosnik>,
+    /// Nazwy telefonów, które trzeba odblokować. Nazwa może być pusta.
+    pub czekaja: Vec<String>,
     /// Nośnik, który ktoś właśnie włożył. Zastany przy starcie programu się nie liczy.
     pub wlozony: Option<Nosnik>,
 }
 
-#[derive(Default)]
-struct Dysk {
-    /// `None`: jeszcze nie wiadomo, co w nim jest.
-    stan: Option<Option<Nosnik>>,
-    sprawdzany: bool,
+struct Badane {
+    /// `None`: jeszcze nie wiadomo, co tam jest.
+    stan: Option<Stan>,
+    sprawdzane: bool,
 }
 
-/// Co sekundę sprawdza dyski i zgłasza każdą zmianę. Kończy się, gdy `zmiana` zwróci `false`.
-/// Każdy dysk ma własny wątek, żeby jeden powolny nie wstrzymywał pozostałych.
+/// Co sekundę sprawdza dyski i telefony i zgłasza każdą zmianę. Kończy się, gdy `zmiana` zwróci
+/// `false`. Każde miejsce ma własny wątek, żeby jedno powolne nie wstrzymywało pozostałych.
 pub fn obserwuj(zmiana: impl FnMut(Zmiana) -> bool + Send + 'static) {
-    thread::spawn(move || obserwuj_dyski(litery, sprawdz_dysk, Duration::from_secs(1), zmiana));
+    thread::spawn(move || obserwuj_miejsca(miejsca, sprawdz, Duration::from_secs(1), zmiana));
 }
 
-fn obserwuj_dyski(
-    litery: impl Fn() -> BTreeSet<char>,
-    sprawdz: impl Fn(char) -> Option<Nosnik> + Clone + Send + 'static,
+fn obserwuj_miejsca<M: Clone + Ord + Send + 'static>(
+    miejsca: impl Fn() -> BTreeSet<M>,
+    sprawdz: impl Fn(M) -> Stan + Clone + Send + 'static,
     przerwa: Duration,
     mut zmiana: impl FnMut(Zmiana) -> bool,
 ) {
     let (nadaj, wyniki) = mpsc::channel();
-    let mut dyski = BTreeMap::<char, Dysk>::new();
+    let mut badane = BTreeMap::<M, Badane>::new();
     let mut start = true;
-    let nosniki = |dyski: &BTreeMap<char, Dysk>| -> Vec<Nosnik> {
-        dyski.values().filter_map(|d| d.stan.clone().flatten()).collect()
+    let teraz = |badane: &BTreeMap<M, Badane>, wlozony| {
+        let mut z = Zmiana { nosniki: Vec::new(), czekaja: Vec::new(), wlozony };
+        for b in badane.values() {
+            match &b.stan {
+                Some(Stan::Gotowy(n)) => z.nosniki.push(n.clone()),
+                Some(Stan::Czeka(nazwa)) => z.czekaja.push(nazwa.clone()),
+                Some(Stan::Pusty) | None => {}
+            }
+        }
+        z
     };
     loop {
-        let litery = litery();
-        let bylo = nosniki(&dyski).len();
-        dyski.retain(|litera, _| litery.contains(litera));
-        let sa = nosniki(&dyski);
-        if sa.len() != bylo && !zmiana(Zmiana { nosniki: sa, wlozony: None }) {
+        let miejsca = miejsca();
+        let zniknal_nosnik = badane
+            .extract_if(.., |m, _| !miejsca.contains(m))
+            .filter(|(_, b)| matches!(b.stan, Some(Stan::Gotowy(_) | Stan::Czeka(_))))
+            .count()
+            > 0;
+        if zniknal_nosnik && !zmiana(teraz(&badane, None)) {
             return;
         }
-        for litera in litery {
-            // Litera, która doszła w trakcie pracy, to nowo podłączony dysk.
-            let nowy = || Dysk { stan: if start { None } else { Some(None) }, sprawdzany: false };
-            let dysk = dyski.entry(litera).or_insert_with(nowy);
-            if !std::mem::replace(&mut dysk.sprawdzany, true) {
+        for miejsce in miejsca {
+            // Miejsce, które doszło w trakcie pracy, to nowo podłączony dysk albo telefon.
+            let nowe = || Badane { stan: if start { None } else { Some(Stan::Pusty) }, sprawdzane: false };
+            let b = badane.entry(miejsce.clone()).or_insert_with(nowe);
+            if !std::mem::replace(&mut b.sprawdzane, true) {
                 let (nadaj, sprawdz) = (nadaj.clone(), sprawdz.clone());
-                thread::spawn(move || nadaj.send((litera, sprawdz(litera))));
+                thread::spawn(move || nadaj.send((miejsce.clone(), sprawdz(miejsce))));
             }
         }
         start = false;
         let nastepny_obieg = Instant::now() + przerwa;
-        while let Ok((litera, wynik)) =
+        while let Ok((miejsce, wynik)) =
             wyniki.recv_timeout(nastepny_obieg.saturating_duration_since(Instant::now()))
         {
-            let Some(dysk) = dyski.get_mut(&litera) else { continue };
-            dysk.sprawdzany = false;
-            let poprzednio = dysk.stan.replace(wynik.clone());
-            if poprzednio.as_ref().and_then(Option::as_ref) == wynik.as_ref() {
+            let Some(b) = badane.get_mut(&miejsce) else { continue };
+            b.sprawdzane = false;
+            let poprzednio = b.stan.replace(wynik.clone());
+            if poprzednio.as_ref().unwrap_or(&Stan::Pusty) == &wynik {
                 continue;
             }
-            let wlozony = if poprzednio.is_some() { wynik } else { None };
-            if !zmiana(Zmiana { nosniki: nosniki(&dyski), wlozony }) {
+            // Telefon odblokowany przed chwilą też się liczy jako włożony.
+            let wlozony = match wynik {
+                Stan::Gotowy(n) if poprzednio.is_some() => Some(n),
+                _ => None,
+            };
+            if !zmiana(teraz(&badane, wlozony)) {
                 return;
             }
         }
@@ -237,7 +289,11 @@ pub struct Plik {
 pub fn dzien(czas: SystemTime) -> Option<(u16, u16, u16)> {
     // FILETIME liczy setki nanosekund od 1601 roku.
     const OD_1601_DO_1970: u64 = 11_644_473_600;
+    // Zero to brak daty, a nie zdjęcie z 1970 roku.
     let od_1970 = czas.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    if od_1970 == 0 {
+        return None;
+    }
     let t = (od_1970 + OD_1601_DO_1970) * 10_000_000;
     let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
     let (mut utc, mut lokalny) = Default::default();
@@ -263,6 +319,105 @@ const ZDJECIA_NA_POZNIEJ: [&str; 15] = [
     "jp2", "jxl",
 ];
 const PORCJA: usize = 500;
+/// Większych nie czytamy: zabrakłoby pamięci, a zdjęcia tak duże nie bywają.
+const NAJWIEKSZY_PLIK: u64 = 512 << 20;
+
+/// Co zrobić z plikiem o tej nazwie.
+enum Przyjecie {
+    Zdjecie,
+    /// Zdjęcie w formacie, którego program jeszcze nie czyta.
+    NaPozniej(String),
+    Nic,
+}
+
+/// `rozmiar`: `None`, gdy nośnik go nie podał.
+fn przyjecie(nazwa: &str, rozmiar: Option<u64>) -> Przyjecie {
+    // Nazwa od kropki: pliki pomocnicze macOS i kosze Androida.
+    let Some((_, rozszerzenie)) = nazwa.rsplit_once('.').filter(|_| !nazwa.starts_with('.') && rozmiar != Some(0))
+    else {
+        return Przyjecie::Nic;
+    };
+    let rozszerzenie = rozszerzenie.to_ascii_lowercase();
+    if OBSLUGIWANE.contains(&rozszerzenie.as_str()) {
+        Przyjecie::Zdjecie
+    } else if ZDJECIA_NA_POZNIEJ.contains(&rozszerzenie.as_str()) {
+        Przyjecie::NaPozniej(rozszerzenie)
+    } else {
+        Przyjecie::Nic
+    }
+}
+
+/// Otwarty plik z nośnika.
+pub enum Czytnik {
+    Dysk(File),
+    Telefon(telefon::Czytnik),
+}
+
+impl Read for Czytnik {
+    fn read(&mut self, bufor: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Dysk(p) => p.read(bufor),
+            Self::Telefon(p) => p.read(bufor),
+        }
+    }
+}
+
+impl Seek for Czytnik {
+    fn seek(&mut self, dokad: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Dysk(p) => p.seek(dokad),
+            Self::Telefon(p) => p.seek(dokad),
+        }
+    }
+}
+
+/// Do czytania samego początku pliku. Cały plik szybciej odda [`wczytaj`].
+pub fn otworz(plik: &Path) -> io::Result<Czytnik> {
+    if telefon::to_telefon(plik) {
+        telefon::otworz(plik).map(Czytnik::Telefon)
+    } else {
+        File::open(plik).map(Czytnik::Dysk)
+    }
+}
+
+/// Cały plik do pamięci.
+pub fn wczytaj(plik: &Path) -> io::Result<Vec<u8>> {
+    if telefon::to_telefon(plik) {
+        return telefon::wczytaj(plik, NAJWIEKSZY_PLIK);
+    }
+    let mut plik = File::open(plik)?;
+    let rozmiar = plik.metadata()?.len();
+    if rozmiar > NAJWIEKSZY_PLIK {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "plik większy niż 512 MB"));
+    }
+    let mut dane = Vec::with_capacity(rozmiar as usize);
+    plik.read_to_end(&mut dane)?;
+    Ok(dane)
+}
+
+/// Dlaczego zdjęcie nie pójdzie do druku.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BladOdczytu {
+    /// Nośnik odłączony, zablokowany albo podmieniony na inny.
+    Nosnik,
+    /// Tylko ten plik.
+    Plik,
+}
+
+/// Cały plik, z pewnością, że to ten sam, który był na liście. `rozmiar`: ten z listy.
+pub fn wczytaj_do_druku(plik: &Path, rozmiar: u64) -> Result<Vec<u8>, BladOdczytu> {
+    if telefon::to_telefon(plik) {
+        return telefon::wczytaj_do_druku(plik, NAJWIEKSZY_PLIK)
+            .map_err(|_| if telefon::odpowiada(plik) { BladOdczytu::Plik } else { BladOdczytu::Nosnik });
+    }
+    match wczytaj(plik) {
+        Ok(dane) if dane.len() as u64 == rozmiar => Ok(dane),
+        // Inny rozmiar niż na liście: ktoś podmienił nośnik na podobny.
+        Ok(_) => Err(BladOdczytu::Nosnik),
+        Err(_) if plik.parent().is_none_or(|f| std::fs::read_dir(f).is_err()) => Err(BladOdczytu::Nosnik),
+        Err(_) => Err(BladOdczytu::Plik),
+    }
+}
 
 /// Przegląda cały nośnik i oddaje zdjęcia porcjami, żeby ekran nie czekał na koniec.
 /// Błąd dotyczy tylko samego nośnika; kłopot z jednym folderem trafia do `Pominiete`.
@@ -271,6 +426,9 @@ pub fn czytaj_liste(
     przerwij: &AtomicBool,
     mut porcja: impl FnMut(Vec<Plik>),
 ) -> io::Result<Pominiete> {
+    if telefon::to_telefon(korzen) {
+        return telefon::czytaj_liste(korzen, przerwij, porcja);
+    }
     let mut pominiete = Pominiete::default();
     let mut bufor = Vec::new();
     let mut foldery = vec![korzen.to_path_buf()];
@@ -308,22 +466,19 @@ pub fn czytaj_liste(
                 }
                 continue;
             }
-            let Some((_, rozszerzenie)) = nazwa.rsplit_once('.') else { continue };
-            let rozszerzenie = rozszerzenie.to_ascii_lowercase();
-            if dane.len() == 0 {
-                continue;
-            }
-            if OBSLUGIWANE.contains(&rozszerzenie.as_str()) {
-                bufor.push(Plik {
-                    sciezka: wpis.path(),
-                    rozmiar: dane.len(),
-                    zmieniony: dane.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
-                if bufor.len() == PORCJA {
-                    porcja(std::mem::take(&mut bufor));
+            match przyjecie(&nazwa, Some(dane.len())) {
+                Przyjecie::Zdjecie => {
+                    bufor.push(Plik {
+                        sciezka: wpis.path(),
+                        rozmiar: dane.len(),
+                        zmieniony: dane.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    });
+                    if bufor.len() == PORCJA {
+                        porcja(std::mem::take(&mut bufor));
+                    }
                 }
-            } else if ZDJECIA_NA_POZNIEJ.contains(&rozszerzenie.as_str()) {
-                *pominiete.nieobslugiwane.entry(rozszerzenie).or_default() += 1;
+                Przyjecie::NaPozniej(rodzaj) => *pominiete.nieobslugiwane.entry(rodzaj).or_default() += 1,
+                Przyjecie::Nic => {}
             }
         }
     }
@@ -378,6 +533,7 @@ mod testy {
         // 24.12.2026 12:00 UTC: ten sam dzień w każdej strefie od -12 do +11 godzin.
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_113_600);
         assert_eq!(dzien(t), Some((2026, 12, 24)));
+        assert_eq!(dzien(SystemTime::UNIX_EPOCH), None);
     }
 
     #[test]
@@ -402,7 +558,7 @@ mod testy {
         let sprawdzenia_f = Arc::new(AtomicUsize::new(0));
         let licznik = sprawdzenia_f.clone();
         thread::spawn(move || {
-            obserwuj_dyski(
+            obserwuj_miejsca(
                 move || do_liter.lock().unwrap().keys().copied().collect(),
                 move |litera| {
                     if litera == 'G' {
@@ -411,7 +567,8 @@ mod testy {
                     if litera == 'F' {
                         licznik.fetch_add(1, Ordering::SeqCst);
                     }
-                    do_sprawdzania.lock().unwrap().get(&litera).cloned().flatten()
+                    let karta = do_sprawdzania.lock().unwrap().get(&litera).cloned().flatten();
+                    karta.map_or(Stan::Pusty, Stan::Gotowy)
                 },
                 Duration::from_millis(20),
                 move |z: Zmiana| nadaj.send((z.nosniki, z.wlozony)).is_ok(),
@@ -442,5 +599,33 @@ mod testy {
         stan.lock().unwrap().insert('F', None);
         assert_eq!(nastepna(), (vec![karta('E', 3)], None));
         assert!(zmiany.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn odblokowany_telefon_liczy_sie_jako_wlozony() {
+        let telefon = Nosnik {
+            sciezka: "telefon:\\a".into(),
+            nazwa: "Telefon".into(),
+            rodzaj: Rodzaj::Telefon,
+            numer_seryjny: 5,
+            pojemnosc: 1,
+        };
+        let stan = Arc::new(Mutex::new(Some(Stan::Czeka("Telefon".into()))));
+        let (jest, sprawdzany) = (stan.clone(), stan.clone());
+        let (nadaj, zmiany) = mpsc::channel();
+        thread::spawn(move || {
+            obserwuj_miejsca(
+                move || jest.lock().unwrap().iter().map(|_| 'T').collect(),
+                move |_| sprawdzany.lock().unwrap().clone().unwrap_or(Stan::Pusty),
+                Duration::from_millis(20),
+                move |z: Zmiana| nadaj.send((z.nosniki, z.czekaja, z.wlozony)).is_ok(),
+            )
+        });
+        let nastepna = || zmiany.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(nastepna(), (vec![], vec!["Telefon".into()], None));
+        *stan.lock().unwrap() = Some(Stan::Gotowy(telefon.clone()));
+        assert_eq!(nastepna(), (vec![telefon.clone()], vec![], Some(telefon)));
+        *stan.lock().unwrap() = None;
+        assert_eq!(nastepna(), (vec![], vec![], None));
     }
 }

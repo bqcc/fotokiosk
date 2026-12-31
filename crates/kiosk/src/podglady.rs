@@ -208,7 +208,7 @@ impl Podglady {
                 {
                     let _kolej = zablokuj(&wspolne.odczyt);
                     for (id, sciezka) in paczka {
-                        match obraz::proporcja(sciezka) {
+                        match nosniki::otworz(sciezka).map_err(Blad::from).and_then(obraz::proporcja) {
                             Ok(Some(p)) => gotowe.push((*id, p)),
                             Err(Blad::Odczyt(_)) => zniknal = true,
                             Ok(None) | Err(Blad::Obraz(_)) => {}
@@ -334,14 +334,14 @@ fn pracuj(wspolne: &Wspolne, nadaj: &Sender<Wynik>) {
 /// `None`: zdjęcie zjechało z ekranu, zanim przyszła jego kolej na odczyt.
 fn wykonaj(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Option<Wpis>, Blad>> {
     let podglad = match z.poziom {
-        Poziom::Miniatura => obraz::szybki(&z.sciezka),
+        Poziom::Miniatura => nosniki::otworz(&z.sciezka).map_err(Blad::from).and_then(obraz::szybki),
         Poziom::Dokladny => {
             let dane = {
                 let _kolej = zablokuj(&wspolne.odczyt);
                 if !zablokuj(&wspolne.kolejka).potrzebne.contains(&(z.sesja, z.id)) {
                     return None;
                 }
-                obraz::wczytaj(&z.sciezka)
+                nosniki::wczytaj(&z.sciezka).map_err(Blad::from)
             };
             dane.and_then(|dane| obraz::dokladny(dane, z.bok)).map(Some)
         }

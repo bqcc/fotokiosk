@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 rdzen.workspace = true
 obraz.workspace = true
+nosniki.workspace = true
 jiff.workspace = true
 getrandom.workspace = true
 windows.workspace = true

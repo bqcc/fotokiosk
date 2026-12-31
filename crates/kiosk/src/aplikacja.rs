@@ -161,6 +161,8 @@ pub struct Kiosk {
     nr_uwagi: u32,
 
     pub nosniki: Vec<Nosnik>,
+    /// Podłączone telefony, które trzeba odblokować, żeby pokazały zdjęcia.
+    pub czekajace_telefony: Vec<String>,
     pub nosnik: Option<Nosnik>,
     pub odlaczony: bool,
 
@@ -269,6 +271,7 @@ impl Kiosk {
             uwaga: false,
             nr_uwagi: 0,
             nosniki: Vec::new(),
+            czekajace_telefony: Vec::new(),
             nosnik: None,
             odlaczony: false,
             czeka: None,
@@ -375,7 +378,8 @@ impl Kiosk {
     }
 
     fn nowe_nosniki(&mut self, zmiana: nosniki::Zmiana, window: &mut Window, cx: &mut Context<Self>) {
-        let nosniki::Zmiana { nosniki: lista, mut wlozony } = zmiana;
+        let nosniki::Zmiana { nosniki: lista, czekaja, mut wlozony } = zmiana;
+        self.czekajace_telefony = czekaja;
         let mut od_nowa = None;
         if let Some(moj) = self.nosnik.clone().filter(|n| n.rodzaj != Rodzaj::Folder) {
             // Ten sam pendrive w innym gnieździe może dostać inną literę.

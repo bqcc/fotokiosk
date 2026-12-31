@@ -5,6 +5,7 @@ use crate::{
     Dziennik, Licznik, Linia, Magazyn, Szablon, nazwa, pliki, plik_konta, plik_licznika,
 };
 use jiff::{Timestamp, Zoned, tz::TimeZone};
+use nosniki::BladOdczytu;
 use obraz::Odbitka;
 use rdzen::{
     kadr::Kadrowanie,
@@ -164,18 +165,12 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
             let pierwsza = &pozycje[grupa[0]];
             let dane = {
                 let _kolejka = nosnik.lock().unwrap_or_else(|e| e.into_inner());
-                fs::read(&pierwsza.plik)
-            };
-            let dane = match dane {
-                Ok(dane) if dane.len() as u64 == pierwsza.rozmiar => Ok(dane),
-                // Inny rozmiar niż na liście: ktoś podmienił nośnik na podobny.
-                Ok(_) => Err(true),
-                Err(_) => Err(pierwsza.plik.parent().is_none_or(|f| fs::read_dir(f).is_err())),
+                nosniki::wczytaj_do_druku(&pierwsza.plik, pierwsza.rozmiar)
             };
             let dane = match dane {
                 Ok(dane) => dane,
-                Err(true) => return drop(koniec.set(Blad::Nosnik)),
-                Err(false) => {
+                Err(BladOdczytu::Nosnik) => return drop(koniec.set(Blad::Nosnik)),
+                Err(BladOdczytu::Plik) => {
                     zle.lock().unwrap().push(nr);
                     postep(gotowe.fetch_add(grupa.len(), Relaxed) + grupa.len());
                     continue;

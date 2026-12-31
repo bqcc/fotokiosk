@@ -410,6 +410,7 @@ impl Kiosk {
 
     pub fn start(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sa_nosniki = !self.nosniki.is_empty();
+        let czeka_telefon = !self.czekajace_telefony.is_empty();
         let krok = |znak: &'static str, napis: &'static str| {
             div()
                 .flex()
@@ -440,7 +441,7 @@ impl Kiosk {
                     .flex()
                     .flex_col()
                     .gap(px(30.0))
-                    .child(krok(ikony::PENDRIVE, "Podłącz pendrive, kartę lub dysk"))
+                    .child(krok(ikony::PENDRIVE, "Podłącz telefon, pendrive lub kartę"))
                     .child(krok(ikony::ZDJECIA, "Wybierz format i zdjęcia"))
                     .child(krok(ikony::PTASZEK, "Odbierz odbitki, podając numer zlecenia")),
             );
@@ -454,13 +455,20 @@ impl Kiosk {
             .flex_col()
             .gap(px(24.0))
             .child(
-                div().text_size(px(36.0)).line_height(px(46.0)).font_weight(WAGA_TYTULU).child(if sa_nosniki {
+                div().text_size(px(36.0)).line_height(px(46.0)).font_weight(WAGA_TYTULU).child(if czeka_telefon {
+                    "Odblokuj telefon"
+                } else if sa_nosniki {
                     "Dotknij nośnika ze zdjęciami"
                 } else {
                     "Podłącz nośnik ze zdjęciami"
                 }),
             );
-        let karta = if sa_nosniki { karta.child(self.nosniki_do_wyboru(cx)) } else { karta.child(co_podlaczyc()) };
+        let karta = karta.children(czeka_telefon.then(|| jak_odblokowac(&self.czekajace_telefony)));
+        let karta = match (sa_nosniki, czeka_telefon) {
+            (true, _) => karta.child(self.nosniki_do_wyboru(cx)),
+            (false, true) => karta,
+            (false, false) => karta.child(co_podlaczyc()),
+        };
         div()
             .size_full()
             .flex()
@@ -883,6 +891,38 @@ impl Kiosk {
             .child(stopka)
             .into_any_element()
     }
+}
+
+/// Telefon jest podłączony, ale nie pokazuje zdjęć. Program sam zauważy, kiedy zacznie.
+fn jak_odblokowac(telefony: &[String]) -> Div {
+    let krok = |znak: &'static str, kto: &'static str, co: &'static str| {
+        div()
+            .flex()
+            .gap(px(24.0))
+            .child(ikona(znak, 44.0, WYBRANE))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(px(NAGLOWEK)).font_weight(FontWeight::BOLD).child(kto))
+                    .child(div().line_height(px(34.0)).child(co)),
+            )
+    };
+    let nazwy: Vec<_> = telefony.iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(28.0))
+        .children((!nazwy.is_empty()).then(|| {
+            div().truncate().text_color(rgb(TEKST_DRUGI)).child(format!("Podłączono: {}", nazwy.join(", ")))
+        }))
+        .child(krok(
+            ikony::TELEFON,
+            "Android",
+            "Odblokuj ekran. Rozwiń powiadomienia, dotknij tego o USB i wybierz „Przesyłanie plików”.",
+        ))
+        .child(krok(ikony::TELEFON, "iPhone", "Odblokuj ekran i zgódź się na dostęp do zdjęć."))
+        .child(spokojnie("Zdjęcia otworzą się same."))
 }
 
 /// Co można podłączyć. Bez obrysów, żeby nikt nie próbował tego naciskać.

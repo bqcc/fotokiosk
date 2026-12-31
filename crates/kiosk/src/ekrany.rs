@@ -307,8 +307,16 @@ impl Kiosk {
         }
     }
 
+    fn z_telefonu(&self) -> bool {
+        self.nosnik.as_ref().is_some_and(|n| n.rodzaj == Rodzaj::Telefon)
+    }
+
     pub fn klopot_z_nosnikiem(&self) -> Option<&'static str> {
-        if self.odlaczony {
+        if self.odlaczony && self.z_telefonu() {
+            Some("Telefon nie odpowiada. Odblokuj go i sprawdź kabel, wybór zostaje.")
+        } else if self.blad_listy.is_some() && self.z_telefonu() {
+            Some("Nie można odczytać telefonu. Odblokuj go i podłącz jeszcze raz.")
+        } else if self.odlaczony {
             Some("Nośnik został odłączony. Podłącz go ponownie, wybór zostaje.")
         } else if self.blad_listy.is_some() {
             Some("Nie można odczytać nośnika. Wyjmij go i podłącz jeszcze raz.")
@@ -706,7 +714,7 @@ impl Kiosk {
                     tresc.push("Wróci po podłączeniu tego samego nośnika.".into());
                 }
                 Pytanie {
-                    znak: ikony::PENDRIVE,
+                    znak: self.czeka.as_ref().map_or(ikony::PENDRIVE, |n| ikona_nosnika(n.rodzaj)),
                     tytul: "Zacząć nowe zlecenie?",
                     tresc,
                     zostan: Some("Zostaję przy obecnym"),
@@ -777,8 +785,13 @@ impl Kiosk {
             }
             ("Tych zdjęć nie da się wydrukować", tresc, ("Usuń je z zamówienia", Wyglad::Grozny))
         } else if self.niepowodzenie == Some(zlecenia::Blad::Nosnik) {
-            let tresc = vec![zostaje.into(), "Podłącz ten sam nośnik jeszcze raz i spróbuj ponownie.".into()];
-            ("Nie mogę odczytać nośnika", tresc, ("Spróbuj ponownie", Wyglad::Glowny))
+            let (tytul, rada) = if self.z_telefonu() {
+                ("Nie mogę odczytać telefonu", "Odblokuj telefon, sprawdź kabel i spróbuj ponownie.")
+            } else {
+                ("Nie mogę odczytać nośnika", "Podłącz ten sam nośnik jeszcze raz i spróbuj ponownie.")
+            };
+            let tresc = vec![zostaje.into(), rada.into()];
+            (tytul, tresc, ("Spróbuj ponownie", Wyglad::Glowny))
         } else {
             let tresc = vec![zostaje.into(), "Spróbuj ponownie. Jeśli to nie pomoże, poproś obsługę.".into()];
             ("Nie udało się wysłać zlecenia", tresc, ("Spróbuj ponownie", Wyglad::Glowny))
@@ -892,14 +905,19 @@ struct Pytanie {
 }
 
 /// Co można podłączyć.
-pub const NOSNIKI: [(&str, &str); 3] =
-    [(ikony::PENDRIVE, "Pendrive"), (ikony::KARTA, "Karta pamięci"), (ikony::DYSK, "Dysk USB")];
+pub const NOSNIKI: [(&str, &str); 4] = [
+    (ikony::TELEFON, "Telefon z kablem USB"),
+    (ikony::PENDRIVE, "Pendrive"),
+    (ikony::KARTA, "Karta pamięci"),
+    (ikony::DYSK, "Dysk USB"),
+];
 
 pub fn ikona_nosnika(rodzaj: Rodzaj) -> &'static str {
     match rodzaj {
         Rodzaj::Wymienny => ikony::PENDRIVE,
         Rodzaj::DyskUsb => ikony::DYSK,
         Rodzaj::Plyta => ikony::PLYTA,
+        Rodzaj::Telefon => ikony::TELEFON,
         Rodzaj::Folder => ikony::FOLDER,
     }
 }
@@ -909,6 +927,7 @@ pub fn opis_nosnika(n: &Nosnik) -> (String, String) {
         Rodzaj::Wymienny => "Pendrive lub karta",
         Rodzaj::DyskUsb => "Dysk USB",
         Rodzaj::Plyta => "Płyta",
+        Rodzaj::Telefon => "Telefon lub aparat",
         Rodzaj::Folder => "Folder do prób",
     };
     let tytul = if n.nazwa.is_empty() { rodzaj.to_string() } else { n.nazwa.clone() };

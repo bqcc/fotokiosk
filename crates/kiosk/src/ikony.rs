@@ -18,6 +18,7 @@ ikony! {
     KARTA = "karta.svg";
     DYSK = "dysk.svg";
     PLYTA = "plyta.svg";
+    TELEFON = "telefon.svg";
     FOLDER = "folder.svg";
     PRAWO = "prawo.svg";
     LEWO = "lewo.svg";
