@@ -3,12 +3,13 @@
 use crate::{
     czesci::Dotykane,
     dotyk::{Faza, Palec, teraz},
+    edycja::Edycja,
     ekrany::zdjec,
     filtr::Szkic,
     formaty::{Odbitki, WidokFormatow},
     kafelki::OKLADKA,
     odlozone::{self, Odlozone, Zapisana},
-    podglady::{Podglady, Widok, Wynik},
+    podglady::{Podglady, Widok, Wpis, Wynik},
     pomiar::Pomiar,
 };
 use gpui::{App, Bounds, Context, Pixels, SharedString, Window, point, px};
@@ -16,13 +17,16 @@ use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
 use rdzen::{
     Prostokat,
     daty::{self, Dzien, Filtr, Miesiac},
+    edycja::Zmiana,
     foldery::{Kafle, Zawartosc},
     gesty::{Cel, Gesty, Skutek},
     kadr::{Kadr, Uchwyt},
     klawiatura::{Klawiatura, Uklad},
+    kolejnosc::{Kolejnosc, Wedlug},
     produkty::{Kanal, Produkt},
     siatka::{self, NIEZNANA_PROPORCJA, Narzedzie, Siatka, WIELKOSC_NA_START, WIELKOSCI},
-    wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId},
+    wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId, kopia, numer_kopii, oryginal, plik},
+    zaznaczenie::Zaznaczenie,
 };
 use zlecenia::Wysylka;
 use std::{
@@ -67,10 +71,18 @@ pub enum Ekran {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Okno {
-    /// Kolejność i zakres dat na liście.
+    /// Zakres dat na liście.
     Filtr,
-    /// Wpisywanie liczby sztuk aktywnego zdjęcia.
+    /// Kolejność zdjęć na liście.
+    Kolejnosc,
+    /// Wpisywanie liczby sztuk. Czego dotyczy, mówi `sztuki_dla`.
     Sztuki,
+    /// Menu pod trzema kropkami aktywnego zdjęcia.
+    Opcje,
+    /// Zmiany wszystkich zaznaczonych zdjęć naraz.
+    Edycja,
+    /// Wybór innego formatu dla zaznaczonych zdjęć.
+    InnyFormat,
     CzyZakonczyc,
     Podsumowanie,
     /// Włożono inny nośnik w trakcie zlecenia.
@@ -86,12 +98,22 @@ pub enum Okno {
     NieWyslano,
 }
 
+/// Co klient widzi na liście.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sortowanie {
-    /// Miesiącami, od najnowszych albo od najstarszych.
-    Data,
+pub enum Przegladanie {
+    /// Zdjęcia z całego nośnika.
+    Wszystkie,
     /// Folder po folderze, jak w Eksploratorze Windows.
     Foldery,
+}
+
+/// Czyją liczbę sztuk zmienia okno z klawiaturą.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SztukiDla {
+    Aktywnego,
+    Zaznaczonych,
+    /// Zaznaczonych, ale dopiero w formacie, który klient dla nich wybiera.
+    InnegoFormatu,
 }
 
 /// Zdjęcia z jednego miesiąca.
@@ -148,7 +170,7 @@ pub struct Kiosk {
     /// Znalezione dla tego nośnika i czas od odłożenia.
     pub odlozone: Option<(Odlozone, Duration)>,
     /// Pozycje wracającego zlecenia, których zdjęć lista jeszcze nie podała.
-    do_przywrocenia: HashMap<(String, u64), Vec<(Kanal, Pozycja)>>,
+    do_przywrocenia: HashMap<(String, u64), Vec<Zapisana>>,
     przywrocone: bool,
 
     sesja: u32,
@@ -159,21 +181,23 @@ pub struct Kiosk {
     proporcje: Vec<f32>,
     /// Dzień zrobienia każdego zdjęcia. Policzony raz, bo filtr i podpisy pytają o niego ciągle.
     dni: Vec<Option<Dzien>>,
-    /// Miejsce na ekranie -> numer zdjęcia.
+    /// Miejsce na ekranie -> numer zdjęcia. Kopie stoją zaraz za oryginałem.
     pub kolejnosc: Vec<ZdjecieId>,
-    pub sortowanie: Sortowanie,
-    /// Działa tylko w trybie „wg daty”.
+    pub przegladanie: Przegladanie,
+    /// Wszystkie zdjęcia i foldery pamiętają swoją kolejność osobno.
+    kolejnosc_wszystkich: Kolejnosc,
+    kolejnosc_w_folderze: Kolejnosc,
     pub filtr: Filtr,
     /// Filtr zmieniany w otwartym oknie.
     pub szkic: Szkic,
-    /// Miesiące w trybie „wg daty”.
+    /// Miesiące, gdy zdjęcia są ułożone wg dat.
     pub grupy: Vec<Grupa>,
     /// Nazwy kolejnych folderów od nośnika do tego, który widać. Bez litery dysku, bo ten sam
     /// pendrive może wrócić pod inną.
     pub otwarty: Vec<OsString>,
     /// Przewinięcie w każdym folderze powyżej otwartego. Powrót trafia w to samo miejsce.
     wyzej: Vec<f32>,
-    /// Co jest w otwartym folderze. Puste, gdy lista jest wg daty.
+    /// Co jest w otwartym folderze. Puste, gdy widać wszystkie zdjęcia.
     pub zawartosc: Zawartosc,
     /// Układ folderów nad zdjęciami.
     pub kafle: Kafle,
@@ -190,7 +214,11 @@ pub struct Kiosk {
     pub wybor: Wybor,
     /// Jedyne zdjęcie, którego ramkę można przesuwać bez przytrzymania. Ma pod sobą narzędzia.
     aktywne: Option<ZdjecieId>,
+    /// `Some`: tryb zaznaczania. Dotknięcie zdjęcia zaznacza je do edycji, a nie do druku.
+    pub zaznaczenie: Option<Zaznaczenie>,
+    pub edycja: Edycja,
     pub klawiatura: Klawiatura,
+    pub sztuki_dla: SztukiDla,
 
     pub gesty: Gesty,
     palce_listy: HashSet<u32>,
@@ -254,7 +282,9 @@ impl Kiosk {
             proporcje: Vec::new(),
             dni: Vec::new(),
             kolejnosc: Vec::new(),
-            sortowanie: Sortowanie::Data,
+            przegladanie: Przegladanie::Wszystkie,
+            kolejnosc_wszystkich: Kolejnosc::NAJNOWSZE,
+            kolejnosc_w_folderze: Kolejnosc::NAZWY,
             filtr: Filtr::default(),
             szkic: Szkic::default(),
             grupy: Vec::new(),
@@ -272,7 +302,10 @@ impl Kiosk {
             format: 0,
             wybor: Wybor::default(),
             aktywne: None,
+            zaznaczenie: None,
+            edycja: Edycja::default(),
             klawiatura: Klawiatura::nowa(Uklad::Cyfry, "", 0),
+            sztuki_dla: SztukiDla::Aktywnego,
             gesty: Gesty::default(),
             palce_listy: HashSet::new(),
             przewiniecie: 0.0,
@@ -435,7 +468,9 @@ impl Kiosk {
         self.odlozone = None;
         self.do_przywrocenia.clear();
         self.przywrocone = false;
-        self.sortowanie = Sortowanie::Data;
+        self.przegladanie = Przegladanie::Wszystkie;
+        self.kolejnosc_wszystkich = Kolejnosc::NAJNOWSZE;
+        self.kolejnosc_w_folderze = Kolejnosc::NAZWY;
         self.filtr = Filtr::default();
         self.szkic = Szkic::default();
         self.grupy.clear();
@@ -455,13 +490,15 @@ impl Kiosk {
         self.format = 0;
         self.wybor.wyczysc();
         self.aktywne = None;
+        self.zaznaczenie = None;
+        self.edycja = Edycja::default();
         self.zapomnij_palce();
         self.przewiniecie = 0.0;
         self.wielkosc = WIELKOSC_NA_START;
     }
 
     /// Rozpoczęty gest dotyczył tego, czego już nie ma na ekranie.
-    fn zapomnij_palce(&mut self) {
+    pub fn zapomnij_palce(&mut self) {
         self.gesty = Gesty::default();
         self.palce_listy.clear();
     }
@@ -470,6 +507,13 @@ impl Kiosk {
         self.ekran = ekran;
         self.uwaga = false;
         self.zapomnij_palce();
+        if ekran == Ekran::Format {
+            self.zaznaczenie = None;
+        }
+        if ekran == Ekran::Zdjecia && self.wybor.kopie().next().is_some() {
+            // Kopie zamówione tylko na papierze, z którego klient zrezygnował, znikają z listy.
+            self.posortuj();
+        }
         cx.notify();
     }
 
@@ -507,7 +551,7 @@ impl Kiosk {
         let pozycja = |(id, kanal, p): (ZdjecieId, Kanal, &Pozycja)| {
             // Pozycje w formacie, z którego klient zrezygnował, nie są liczone ani wysyłane.
             let produkt = produkty.iter().find(|x| x.kanal == kanal)?;
-            let plik = &self.zdjecia[id as usize];
+            let plik = &self.zdjecia[plik(id)];
             let (dluzszy, krotszy) = produkt.piksele();
             Some(zlecenia::Pozycja {
                 plik: plik.sciezka.clone(),
@@ -520,7 +564,10 @@ impl Kiosk {
                 kadr: p.kadrowanie(),
             })
         };
-        let pozycje: Vec<_> = self.wybor.pozycje().filter_map(pozycja).collect();
+        let mut pozycje: Vec<_> = self.wybor.pozycje().collect();
+        // Laborant dostaje kopie obok ich oryginału.
+        pozycje.sort_by_key(|&(id, kanal, _)| (plik(id), id, kanal));
+        let pozycje: Vec<_> = pozycje.into_iter().filter_map(pozycja).collect();
         self.przerwij_wysylke = Arc::default();
         self.postep = (0, pozycje.len());
         self.niepowodzenie = None;
@@ -572,11 +619,12 @@ impl Kiosk {
     /// Zabiera złe zdjęcia z zamówienia i pokazuje podsumowanie z nową ceną.
     fn usun_zle_zdjecia(&mut self) {
         let zle: HashSet<_> = self.zle_zdjecia().iter().cloned().collect();
-        let usuwane: Vec<_> = self.wybor.pozycje().filter(|p| zle.contains(&self.zdjecia[p.0 as usize].sciezka)).collect();
+        let usuwane: Vec<_> = self.wybor.pozycje().filter(|p| zle.contains(&self.zdjecia[plik(p.0)].sciezka)).collect();
         let usuwane: Vec<_> = usuwane.into_iter().map(|(id, kanal, p)| (id, kanal, -(p.sztuki as i32))).collect();
         usuwane.into_iter().for_each(|(id, kanal, zmiana)| self.wybor.zmien_sztuki(id, kanal, zmiana));
         self.niepowodzenie = None;
         self.aktywne = None;
+        self.posortuj();
         let zostalo = self.wybor.suma(&self.wybrane_produkty()).sztuki > 0;
         self.okno = if zostalo { Some(Okno::Podsumowanie) } else { self.pytanie_o_nowe() };
     }
@@ -616,7 +664,13 @@ impl Kiosk {
             }
             // Odłożone zlecenie zostaje na dysku do końca swoich 24 godzin.
             Some(Okno::Przywrocic) => self.odlozone = None,
-            Some(Okno::Filtr | Okno::Sztuki | Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane) | None => {}
+            Some(Okno::Sztuki) => self.okno = self.okno_przed_sztukami(),
+            Some(Okno::Edycja) => self.porzuc_edycje(),
+            Some(Okno::InnyFormat) => self.okno = Some(Okno::Edycja),
+            Some(
+                Okno::Filtr | Okno::Kolejnosc | Okno::Opcje | Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane,
+            )
+            | None => {}
         }
         cx.notify();
     }
@@ -626,6 +680,8 @@ impl Kiosk {
         match self.okno {
             Some(Okno::Filtr) => self.zatwierdz_filtr(),
             Some(Okno::Sztuki) => self.zatwierdz_sztuki(),
+            Some(Okno::Edycja) => self.zatwierdz_edycje(),
+            Some(Okno::InnyFormat) => self.zmien_format_zaznaczonych(),
             Some(Okno::NieWyslano) if !self.zle_zdjecia().is_empty() => self.usun_zle_zdjecia(),
             Some(Okno::Podsumowanie | Okno::NieWyslano) if let Some(wysylka) = self.wysylka.clone() => {
                 self.wyslij(wysylka);
@@ -639,7 +695,7 @@ impl Kiosk {
                 }
             }
             Some(Okno::Przywrocic) => self.przywroc(),
-            Some(Okno::Wysylanie | Okno::NieWyslano) | None => {}
+            Some(Okno::Kolejnosc | Okno::Opcje | Okno::Wysylanie | Okno::NieWyslano) | None => {}
         }
         cx.notify();
     }
@@ -650,13 +706,10 @@ impl Kiosk {
         let mut pozycje: Vec<_> = self
             .wybor
             .pozycje()
-            .map(|(id, kanal, p)| Zapisana { plik: self.znak_pliku(id), kanal, pozycja: *p })
+            .map(|(id, kanal, p)| Zapisana { plik: self.znak_pliku(id), kopia: numer_kopii(id), kanal, pozycja: *p })
             .collect();
         // Zdjęcia z przywracanego zlecenia, do których lista jeszcze nie doszła.
-        for (plik, zapisane) in &self.do_przywrocenia {
-            let zapisane = zapisane.iter();
-            pozycje.extend(zapisane.map(|&(kanal, pozycja)| Zapisana { plik: plik.clone(), kanal, pozycja }));
-        }
+        pozycje.extend(self.do_przywrocenia.values().flatten().cloned());
         if pozycje.is_empty() {
             return Ok(());
         }
@@ -666,7 +719,7 @@ impl Kiosk {
 
     /// Po czym poznać to samo zdjęcie po ponownym włożeniu nośnika.
     fn znak_pliku(&self, id: ZdjecieId) -> (String, u64) {
-        let plik = &self.zdjecia[id as usize];
+        let plik = &self.zdjecia[plik(id)];
         let korzen = self.nosnik.as_ref().map(|n| n.sciezka.as_path());
         let sciezka = korzen.and_then(|k| plik.sciezka.strip_prefix(k).ok()).unwrap_or(&plik.sciezka);
         (sciezka.to_string_lossy().into_owned(), plik.rozmiar)
@@ -680,10 +733,11 @@ impl Kiosk {
         self.formaty = zlecenie.formaty.into_iter().filter(jest).take(NAJWIECEJ_FORMATOW).collect();
         self.format = 0;
         for z in zlecenie.pozycje.into_iter().filter(|z| jest(&z.kanal)) {
-            self.do_przywrocenia.entry(z.plik).or_default().push((z.kanal, z.pozycja));
+            self.do_przywrocenia.entry(z.plik.clone()).or_default().push(z);
         }
         self.przywrocone = true;
         self.dopasuj_przywracane(0);
+        self.posortuj();
         if !self.formaty.is_empty() {
             self.ekran = Ekran::Zdjecia;
         }
@@ -696,8 +750,8 @@ impl Kiosk {
                 return;
             }
             let id = id as ZdjecieId;
-            for (kanal, pozycja) in self.do_przywrocenia.remove(&self.znak_pliku(id)).unwrap_or_default() {
-                self.wybor.wstaw(id, kanal, pozycja);
+            for z in self.do_przywrocenia.remove(&self.znak_pliku(id)).unwrap_or_default() {
+                self.wybor.wstaw(kopia(id, z.kopia), z.kanal, z.pozycja);
             }
         }
     }
@@ -712,7 +766,7 @@ impl Kiosk {
     /// Najpierw zdjęcia z otwartego folderu, potem cała reszta nośnika.
     fn mierz(&self) {
         let mut znane: Vec<_> = self.proporcje.iter().map(|&p| p != 0.0).collect();
-        let kolejno = self.kolejnosc.iter().copied().chain(0..self.zdjecia.len() as ZdjecieId);
+        let kolejno = self.kolejnosc.iter().map(|&id| oryginal(id)).chain(0..self.zdjecia.len() as ZdjecieId);
         let nieznane = kolejno.filter(|&id| !std::mem::replace(&mut znane[id as usize], true));
         let nieznane = nieznane.map(|id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
         let (sesja, kanal) = (self.sesja, self.kanal.clone());
@@ -733,7 +787,7 @@ impl Kiosk {
         // Dopóki u góry widać foldery, one stoją w miejscu, a zdjęcia pod nimi mogą się przesunąć.
         let sa_foldery = self.przewiniecie < self.kafle.wysokosc();
         let kotwica = self.siatka.kotwica(self.przewiniecie).filter(|_| !sa_foldery);
-        let proporcja = |&id: &ZdjecieId| match self.proporcje[id as usize] {
+        let proporcja = |&id: &ZdjecieId| match self.proporcje[plik(id)] {
             0.0 => NIEZNANA_PROPORCJA,
             znana => znana,
         };
@@ -765,7 +819,7 @@ impl Kiosk {
             let znane = || {
                 self.kolejnosc[okolica]
                     .iter()
-                    .all(|&id| self.proporcje[id as usize] != 0.0 || self.podglady.uszkodzone(id))
+                    .all(|&id| self.proporcje[plik(id)] != 0.0 || self.uszkodzone(id))
             };
             // Pod palcem, który trzyma zdjęcie, nic nie może się przesunąć.
             !self.gesty.trzyma() && (czas - od > CZEKAJ_NA_PROPORCJE || znane())
@@ -777,34 +831,45 @@ impl Kiosk {
         }
     }
 
-    fn posortuj(&mut self) {
+    pub fn posortuj(&mut self) {
         let z = &self.zdjecia;
-        self.grupy.clear();
-        match self.sortowanie {
-            Sortowanie::Data => {
+        let filtr = self.filtr;
+        let widac = |id: ZdjecieId| filtr.przepuszcza(self.dni[plik(id)]);
+        let mut zdjecia: Vec<_> = match self.przegladanie {
+            Przegladanie::Wszystkie => {
                 self.zawartosc = Zawartosc::default();
-                let filtr = self.filtr;
-                let widac = |&id: &ZdjecieId| filtr.przepuszcza(self.dni[id as usize]);
-                self.kolejnosc = (0..z.len() as ZdjecieId).filter(widac).collect();
-                self.kolejnosc.sort_by(|&a, &b| {
-                    let (a, b) = (&z[a as usize], &z[b as usize]);
-                    let kiedy = a.zmieniony.cmp(&b.zmieniony);
-                    let kiedy = if filtr.od_najstarszych { kiedy } else { kiedy.reverse() };
-                    kiedy.then_with(|| a.sciezka.cmp(&b.sciezka))
-                });
-                let miesiac = |&id: &ZdjecieId| self.dni[id as usize].map(daty::miesiac);
-                let mut od = 0;
-                for grupa in self.kolejnosc.chunk_by(|a, b| miesiac(a) == miesiac(b)) {
-                    let nazwa = miesiac(&grupa[0]).map_or("Bez daty".into(), daty::nazwa_miesiaca);
-                    self.grupy.push(Grupa { od, nazwa: nazwa.into(), zdjecia: zdjec(grupa.len()).into() });
-                    od += grupa.len();
-                }
+                (0..z.len() as ZdjecieId).filter(|&id| widac(id)).collect()
             }
-            Sortowanie::Foldery => {
+            Przegladanie::Foldery => {
                 let korzen = self.nosnik.as_ref().map_or(Path::new(""), |n| &n.sciezka);
                 let sciezki = z.iter().map(|p| p.sciezka.strip_prefix(korzen).unwrap_or(&p.sciezka));
-                self.zawartosc = Zawartosc::nowa(sciezki, &self.otwarty);
-                self.kolejnosc.clone_from(&self.zawartosc.zdjecia);
+                self.zawartosc = Zawartosc::nowa(sciezki, widac, &self.otwarty);
+                self.zawartosc.zdjecia.clone()
+            }
+        };
+        let kolejnosc = self.kolejnosc_zdjec();
+        kolejnosc.uloz(&mut zdjecia, |id| {
+            let p = &z[plik(id)];
+            (&p.sciezka, p.zmieniony, p.rozmiar)
+        });
+        let mut kopie: HashMap<ZdjecieId, Vec<ZdjecieId>> = HashMap::new();
+        for kopia in self.wybor.kopie().filter(|&k| self.zamowione(k)) {
+            kopie.entry(oryginal(kopia)).or_default().push(kopia);
+        }
+        self.kolejnosc = zdjecia;
+        if !kopie.is_empty() {
+            let z_kopiami = |&id: &ZdjecieId| std::iter::once(id).chain(kopie.remove(&id).unwrap_or_default());
+            self.kolejnosc = self.kolejnosc.iter().flat_map(z_kopiami).collect();
+        }
+        self.grupy.clear();
+        if kolejnosc.wedlug == Wedlug::Data {
+            let miesiac = |&id: &ZdjecieId| self.dni[plik(id)].map(daty::miesiac);
+            let mut od = 0;
+            for grupa in self.kolejnosc.chunk_by(|a, b| miesiac(a) == miesiac(b)) {
+                let nazwa = miesiac(&grupa[0]).map_or("Bez daty".into(), daty::nazwa_miesiaca);
+                let ile = grupa.iter().filter(|&&id| numer_kopii(id) == 0).count();
+                self.grupy.push(Grupa { od, nazwa: nazwa.into(), zdjecia: zdjec(ile).into() });
+                od += grupa.len();
             }
         }
         // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
@@ -812,36 +877,81 @@ impl Kiosk {
         self.uloz();
     }
 
-    pub fn ustaw_sortowanie(&mut self, s: Sortowanie, cx: &mut Context<Self>) {
-        if self.sortowanie != s {
-            self.sortowanie = s;
+    /// Czy zdjęcie jest zamówione w którymś z wybranych formatów.
+    pub fn zamowione(&self, id: ZdjecieId) -> bool {
+        self.formaty.iter().any(|&kanal| self.wybor.pozycja(id, kanal).is_some())
+    }
+
+    pub fn ustaw_przegladanie(&mut self, p: Przegladanie, cx: &mut Context<Self>) {
+        if self.przegladanie != p {
+            self.przegladanie = p;
             self.pokaz_od(0.0);
             cx.notify();
         }
+    }
+
+    pub fn kolejnosc_zdjec(&self) -> Kolejnosc {
+        match self.przegladanie {
+            Przegladanie::Wszystkie => self.kolejnosc_wszystkich,
+            Przegladanie::Foldery => self.kolejnosc_w_folderze,
+        }
+    }
+
+    /// Wybór w oknie „Sortuj” od razu je zamyka.
+    pub fn ustaw_kolejnosc(&mut self, nowa: Kolejnosc, cx: &mut Context<Self>) {
+        self.okno = None;
+        if self.kolejnosc_zdjec() != nowa {
+            match self.przegladanie {
+                Przegladanie::Wszystkie => self.kolejnosc_wszystkich = nowa,
+                Przegladanie::Foldery => self.kolejnosc_w_folderze = nowa,
+            }
+            self.pokaz_od(0.0);
+        }
+        cx.notify();
     }
 
     // ---- filtr dat
 
     /// Dzień zrobienia zdjęcia. `None`, gdy plik nie ma sensownej daty.
     pub fn dzien(&self, id: ZdjecieId) -> Option<Dzien> {
-        self.dni[id as usize]
+        self.dni[plik(id)]
+    }
+
+    /// Dni zdjęć, z których wybiera filtr: całego nośnika albo otwartego folderu, razem z jego
+    /// podfolderami.
+    fn dni_do_filtrowania(&self) -> impl Iterator<Item = Option<Dzien>> + '_ {
+        let w_folderze = self.przegladanie == Przegladanie::Foldery && !self.otwarty.is_empty();
+        let folder = self.nosnik.as_ref().filter(|_| w_folderze).map(|n| {
+            let mut folder = n.sciezka.clone();
+            folder.extend(&self.otwarty);
+            folder
+        });
+        let pasuje = move |p: &Plik| folder.as_ref().is_none_or(|f| p.sciezka.starts_with(f));
+        self.zdjecia.iter().zip(&self.dni).filter(move |(p, _)| pasuje(p)).map(|(_, &dzien)| dzien)
     }
 
     /// Dni, w których zrobiono jakieś zdjęcie, i ile ich wtedy jest.
     pub fn dni_ze_zdjeciami(&self) -> BTreeMap<Dzien, usize> {
         let mut dni = BTreeMap::new();
-        self.dni.iter().flatten().for_each(|&d| *dni.entry(d).or_default() += 1);
+        self.dni_do_filtrowania().flatten().for_each(|d| *dni.entry(d).or_default() += 1);
         dni
     }
 
     /// Ile zdjęć pokaże lista z takim filtrem.
     pub fn ile_przepusci(&self, filtr: &Filtr) -> usize {
-        self.dni.iter().filter(|d| filtr.przepuszcza(**d)).count()
+        self.dni_do_filtrowania().filter(|&d| filtr.przepuszcza(d)).count()
+    }
+
+    /// Ile zdjęć z całego nośnika przepuszcza obecny filtr.
+    pub fn ile_po_filtrze(&self) -> usize {
+        self.dni.iter().filter(|&&d| self.filtr.przepuszcza(d)).count()
     }
 
     pub fn otworz_filtr(&mut self, cx: &mut Context<Self>) {
-        let dni = self.dni.iter().flatten().copied();
-        let najblizszy = if self.filtr.od_najstarszych { dni.min() } else { dni.max() };
+        // Kalendarz zaczyna od zdjęć, które są na początku listy.
+        let kolejnosc = self.kolejnosc_zdjec();
+        let dni = self.dni_do_filtrowania().flatten();
+        let najblizszy = if kolejnosc.wedlug == Wedlug::Data && !kolejnosc.malejaco { dni.min() } else { dni.max() };
         let dzien = self.filtr.od.or(self.filtr.do_).or(najblizszy);
         let miesiac: Miesiac = dzien.or_else(|| nosniki::dzien(SystemTime::now())).map_or((2026, 1), daty::miesiac);
         self.szkic = Szkic { filtr: self.filtr, miesiac, koniec: false };
@@ -855,7 +965,7 @@ impl Kiosk {
     }
 
     pub fn pokaz_wszystkie_daty(&mut self, cx: &mut Context<Self>) {
-        self.ustaw_filtr(Filtr { od: None, do_: None, ..self.filtr });
+        self.ustaw_filtr(Filtr::default());
         cx.notify();
     }
 
@@ -887,6 +997,9 @@ impl Kiosk {
     /// Lista z zupełnie inną zawartością, przewinięta w podane miejsce.
     fn pokaz_od(&mut self, przewiniecie: f32) {
         self.aktywne = None;
+        if let Some(z) = &mut self.zaznaczenie {
+            z.porzuc_zakres();
+        }
         self.trzymane = None;
         self.przewiniecie = 0.0;
         self.siatka = Siatka::default();
@@ -934,13 +1047,26 @@ impl Kiosk {
         Some((Kadr::domyslny(zdjecie, pozycja.odbitka(self.produkt(self.kanal()), zdjecie)), false))
     }
 
+    pub fn podglad(&self, id: ZdjecieId) -> Option<&Wpis> {
+        self.podglady.daj(oryginal(id))
+    }
+
+    pub fn uszkodzone(&self, id: ZdjecieId) -> bool {
+        self.podglady.uszkodzone(oryginal(id))
+    }
+
     /// Szerokość / wysokość zdjęcia. `None`, dopóki nie ma podglądu.
     fn proporcja(&self, id: ZdjecieId) -> Option<f32> {
-        self.podglady.daj(id).map(|w| w.proporcja())
+        self.podglad(id).map(|w| w.proporcja())
+    }
+
+    /// Proporcja zdjęcia, którego klient może teraz nie widzieć. Wystarczy odczytany początek pliku.
+    pub fn poznana_proporcja(&self, id: ZdjecieId) -> Option<f32> {
+        self.proporcja(id).or_else(|| Some(self.proporcje[plik(id)]).filter(|&p| p != 0.0))
     }
 
     /// Wpisuje zdjęcie w podane pole. `None`, dopóki nie ma podglądu.
-    fn miejsce_w_polu(&self, id: ZdjecieId, pole: Prostokat) -> Option<Miejsce> {
+    pub fn miejsce_w_polu(&self, id: ZdjecieId, pole: Prostokat) -> Option<Miejsce> {
         let proporcja = self.proporcja(id)?;
         let Some(pozycja) = self.pozycja(id).filter(|p| p.pelny) else {
             return Some(Miejsce { obraz: siatka::obraz_w_polu(pole, proporcja), kartka: None });
@@ -953,7 +1079,7 @@ impl Kiosk {
 
     /// Zdjęcie z narzędziami. Po zmianie formatu tylko wtedy, gdy i w nim jest zamówione.
     pub fn aktywne(&self) -> Option<ZdjecieId> {
-        self.aktywne.filter(|&id| self.pozycja(id).is_some())
+        self.aktywne.filter(|&id| self.zaznaczenie.is_none() && self.pozycja(id).is_some())
     }
 
     /// Miejsce aktywnego zdjęcia na liście.
@@ -969,8 +1095,7 @@ impl Kiosk {
             Narzedzie::Wiecej => self.wybor.zmien_sztuki(id, kanal, 1),
             Narzedzie::Sztuki => {
                 let sztuki = self.pozycja(id).map_or(0, |p| p.sztuki);
-                self.klawiatura = Klawiatura::nowa(Uklad::Cyfry, sztuki.to_string(), 3);
-                self.okno = Some(Okno::Sztuki);
+                self.otworz_sztuki(SztukiDla::Aktywnego, sztuki);
             }
             Narzedzie::PelnyEkran => {
                 self.ekran = Ekran::Powiekszenie;
@@ -985,8 +1110,38 @@ impl Kiosk {
             }
             Narzedzie::PelnyKadr => self.wybor.przelacz_pelny(id, kanal),
             Narzedzie::Reset => self.wybor.zresetuj_kadr(id, kanal),
+            Narzedzie::Opcje => self.okno = Some(Okno::Opcje),
         }
+        self.po_zmianie_sztuk(id);
+    }
+
+    /// Ostatnia sztuka mogła właśnie zniknąć, a razem z nią kopia zdjęcia.
+    fn po_zmianie_sztuk(&mut self, id: ZdjecieId) {
         self.aktywne = self.pozycja(id).is_some().then_some(id);
+        if numer_kopii(id) > 0 && !self.zamowione(id) {
+            self.posortuj();
+        }
+    }
+
+    /// Miejsce trzech kropek aktywnego zdjęcia w oknie programu. Przy nim otwiera się menu.
+    pub fn miejsce_opcji(&self) -> Option<Prostokat> {
+        let panel = self.siatka.panel(self.nr_aktywnego()?, self.przewiniecie, self.wysokosc_listy());
+        let (_, pole) = panel.narzedzia().find(|(co, _)| *co == Narzedzie::Opcje)?;
+        let lista = self.pole_listy.get().origin;
+        Some(Prostokat { x: pole.x + f32::from(lista.x), y: pole.y - self.przewiniecie + f32::from(lista.y), ..pole })
+    }
+
+    /// Drugie takie samo zdjęcie obok pierwszego, żeby wykadrować je inaczej.
+    pub fn duplikuj(&mut self, cx: &mut Context<Self>) {
+        self.okno = None;
+        if let Some(kopia) = self.aktywne().and_then(|id| self.wybor.dodaj_kopie(id, self.kanal())) {
+            self.posortuj();
+            self.aktywne = Some(kopia);
+            if let Some(nr) = self.nr_aktywnego() {
+                self.podjedz_do(nr);
+            }
+        }
+        cx.notify();
     }
 
     /// To samo narzędzie, ale z przycisku na pełnym ekranie.
@@ -997,10 +1152,67 @@ impl Kiosk {
         }
     }
 
+    pub fn otworz_sztuki(&mut self, dla: SztukiDla, teraz: u32) {
+        self.klawiatura = Klawiatura::nowa(Uklad::Cyfry, teraz.to_string(), 3);
+        self.sztuki_dla = dla;
+        self.okno = Some(Okno::Sztuki);
+    }
+
+    /// Okno, z którego klient otworzył klawiaturę.
+    fn okno_przed_sztukami(&self) -> Option<Okno> {
+        match self.sztuki_dla {
+            SztukiDla::Aktywnego => None,
+            SztukiDla::Zaznaczonych => Some(Okno::Edycja),
+            SztukiDla::InnegoFormatu => Some(Okno::InnyFormat),
+        }
+    }
+
     fn zatwierdz_sztuki(&mut self) {
-        if let Some((id, sztuki)) = self.aktywne().zip(self.klawiatura.liczba()) {
-            self.wybor.ustaw_sztuki(id, self.kanal(), sztuki);
-            self.okno = None;
+        let Some(sztuki) = self.klawiatura.liczba() else { return };
+        self.okno = self.okno_przed_sztukami();
+        match self.sztuki_dla {
+            SztukiDla::Aktywnego => {
+                if let Some(id) = self.aktywne() {
+                    self.wybor.ustaw_sztuki(id, self.kanal(), sztuki);
+                    self.po_zmianie_sztuk(id);
+                }
+            }
+            SztukiDla::Zaznaczonych => self.zmien_zaznaczone(Zmiana::Sztuki(sztuki)),
+            SztukiDla::InnegoFormatu => self.edycja.inny.sztuki = Some(sztuki.max(1)),
+        }
+    }
+
+    // ---- tryb zaznaczania. Zmiany zaznaczonych zdjęć są w `edycja`.
+
+    pub fn przelacz_zaznaczanie(&mut self, cx: &mut Context<Self>) {
+        self.zaznaczenie = if self.zaznaczenie.is_some() { None } else { Some(Zaznaczenie::default()) };
+        self.aktywne = None;
+        self.podjazd = None;
+        self.zapomnij_palce();
+        cx.notify();
+    }
+
+    /// Wszystkie zdjęcia wybrane do druku, także z innych folderów i spoza filtra.
+    pub fn zaznacz_wybrane(&mut self, cx: &mut Context<Self>) {
+        let wybrane: Vec<_> = self.wybor.pozycje().map(|(id, ..)| id).filter(|&id| self.zamowione(id)).collect();
+        if let Some(z) = &mut self.zaznaczenie {
+            z.dodaj(wybrane);
+        }
+        cx.notify();
+    }
+
+    /// Dotknięcie albo przytrzymanie zdjęcia w trybie zaznaczania.
+    fn zaznacz(&mut self, nr: usize, przytrzymane: bool) {
+        let id = self.kolejnosc[nr];
+        if self.uszkodzone(id) {
+            return;
+        }
+        let Some(z) = &mut self.zaznaczenie else { return };
+        if przytrzymane {
+            z.przytrzymanie(id);
+        } else {
+            z.stukniecie(id, &self.kolejnosc);
+            z.zachowaj(|id| !self.podglady.uszkodzone(oryginal(id)));
         }
     }
 
@@ -1053,7 +1265,7 @@ impl Kiosk {
         let pole = self.pole_na_powiekszenie();
         let obraz = self.miejsce_powiekszenia(id).map_or(pole, |m| m.obraz);
         let bok = (obraz.szer.max(obraz.wys) * window.scale_factor()) as u32;
-        let widok = Widok { widoczne: &[(id, bok)], zapas: &[], szybko: false };
+        let widok = Widok { widoczne: &[(oryginal(id), bok)], zapas: &[], szybko: false };
         self.podglady.zamow(widok, &self.zdjecia, window, cx);
     }
 
@@ -1084,6 +1296,9 @@ impl Kiosk {
             return Cel::Kafelek(nr);
         }
         let Some(nr) = self.siatka.traf(x, y) else { return Cel::Tlo };
+        if self.zaznaczenie.is_some() {
+            return Cel::Zaznaczane(nr);
+        }
         let id = self.kolejnosc[nr];
         let ramka = self.miejsce_obrazu(nr).zip(self.kadr(id));
         let ramka = ramka.and_then(|(miejsce, (kadr, _))| siatka::uchwyt(miejsce.obraz, kadr, x, y));
@@ -1198,6 +1413,7 @@ impl Kiosk {
             match s {
                 Skutek::Przewin(o) => self.przewin(o),
                 Skutek::Uaktywnij(nr) => self.aktywne = Some(self.kolejnosc[nr]),
+                Skutek::PoczatekZakresu(nr) => self.zaznacz(nr, true),
                 Skutek::Stukniecie(cel) => self.stukniecie(cel),
                 Skutek::Ramka { nr, uchwyt, dx, dy } => {
                     self.przesun_ramke(self.kolejnosc[nr], self.miejsce_obrazu(nr), uchwyt, dx, dy);
@@ -1229,7 +1445,7 @@ impl Kiosk {
             Cel::Zdjecie { aktywne: true, .. } => self.aktywne = None,
             Cel::Zdjecie { nr, .. } => {
                 let id = self.kolejnosc[nr];
-                if self.podglady.uszkodzone(id) {
+                if self.uszkodzone(id) {
                     return;
                 }
                 if self.pozycja(id).is_none() {
@@ -1238,6 +1454,7 @@ impl Kiosk {
                 self.aktywne = Some(id);
                 self.podjedz_do(nr);
             }
+            Cel::Zaznaczane(nr) => self.zaznacz(nr, false),
             Cel::Przycisk { nr, co } => self.uzyj_narzedzia(self.kolejnosc[nr], co),
         }
     }
@@ -1328,15 +1545,18 @@ impl Kiosk {
         let skala = window.scale_factor();
         let potrzebne = |i: usize| {
             let (pole, id) = (self.siatka.pole(i), self.kolejnosc[i]);
-            let obraz = match self.proporcje[id as usize] {
+            let obraz = match self.proporcje[plik(id)] {
                 0.0 => pole,
                 znana => siatka::obraz_w_polu(pole, znana),
             };
-            (id, (obraz.szer.max(obraz.wys) * skala) as u32)
+            (oryginal(id), (obraz.szer.max(obraz.wys) * skala) as u32)
         };
         let foldery = &self.zawartosc.foldery[self.kafle.widoczne(self.przewiniecie, wysokosc)];
         let okladki = foldery.iter().map(|f| (f.okladka, (OKLADKA * skala) as u32));
-        let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).collect();
+        // Okno „Edytuj” pokazuje także zdjęcia, których nie ma teraz na liście.
+        let w_oknie = if self.okno == Some(Okno::Edycja) { self.zdjecia_na_pasku() } else { Vec::new() };
+        let w_oknie = w_oknie.into_iter().map(|id| (oryginal(id), (OKLADKA * skala) as u32));
+        let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).chain(w_oknie).collect();
         let zapas: Vec<_> =
             dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
         let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko };

@@ -37,6 +37,9 @@ const WAGA_WIELKOSCI: f32 = 1.0;
 const WARIANTY: usize = 12;
 /// Na tyle zdjęć naprzód szukamy takich, które razem wypełnią wolne miejsce.
 const NAPRZOD: usize = 8;
+/// Zdjęcia, których dół różni się najwyżej o tyle, kończą się równo. Bez tego jeden piksel z
+/// zaokrąglenia decydował, gdzie idzie następne, i rząd nie szedł od lewej do prawej.
+const WYROWNANIE: f32 = 4.0;
 /// Narysowany róg ramki. Na kiosku 44 piksele to 1,2 cm.
 const ROG: f32 = 44.0;
 /// Palec łapie róg także tyle poza narysowanym.
@@ -73,19 +76,22 @@ pub enum Narzedzie {
     Obroc,
     PelnyKadr,
     Reset,
+    /// Trzy kropki: rzadziej potrzebne rzeczy w osobnym menu.
+    Opcje,
 }
 
 /// Narzędzia od lewej i szerokość miejsca, w którym każde reaguje na palec. Panel ma zawsze tę
 /// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie. Liczba sztuk jest dokładnie
 /// pośrodku.
-const NARZEDZIA: [(Narzedzie, f32); 7] = [
-    (Narzedzie::PelnyEkran, 134.0),
-    (Narzedzie::Obroc, 86.0),
+const NARZEDZIA: [(Narzedzie, f32); 8] = [
+    (Narzedzie::PelnyEkran, 152.0),
+    (Narzedzie::Obroc, 128.0),
     (Narzedzie::Mniej, 70.0),
     (Narzedzie::Sztuki, 86.0),
     (Narzedzie::Wiecej, 70.0),
     (Narzedzie::PelnyKadr, 122.0),
-    (Narzedzie::Reset, 98.0),
+    (Narzedzie::Reset, 84.0),
+    (Narzedzie::Opcje, 74.0),
 ];
 
 /// Panel z narzędziami, we współrzędnych całej listy.
@@ -461,7 +467,7 @@ fn uloz(zdjecia: &[f32], w: &Wymiary, ostatni_odcinek: bool) -> Vec<Prostokat> {
             let prog = warianty[z].progi[nr];
             for szer in szerokosci(prog.szer, &zamierzone[i..]).into_iter().flatten() {
                 let skala = szer / zdjecie.szer;
-                let wys = (zdjecie.wys * skala).min(w.najwyzsze).round();
+                let wys = wyrownana(&warianty[z].progi, prog.y, (zdjecie.wys * skala).min(w.najwyzsze).round(), w.najwyzsze);
                 let koszt = warianty[z].koszt + WAGA_WIELKOSCI * skala.ln().powi(2);
                 if koszt < granica {
                     miejsca.push(Miejsce { koszt, z, nr, pole: Prostokat { x: prog.x, y: prog.y, szer, wys } });
@@ -513,6 +519,13 @@ fn uloz(zdjecia: &[f32], w: &Wymiary, ostatni_odcinek: bool) -> Vec<Prostokat> {
     }
     pola.reverse();
     pola
+}
+
+/// Wysokość, przy której dół zdjęcia zrówna się z sąsiednimi, jeśli brakuje do tego kilku pikseli.
+fn wyrownana(progi: &[Prog], y: f32, wys: f32, najwyzsze: f32) -> f32 {
+    let rowne = progi.iter().map(|p| p.y - y - PASEK - ODSTEP);
+    let bliskie = rowne.filter(|&r| (r - wys).abs() <= WYROWNANIE && r <= najwyzsze);
+    bliskie.min_by(|a, b| (a - wys).abs().total_cmp(&(b - wys).abs())).unwrap_or(wys)
 }
 
 /// Progi po postawieniu zdjęcia z lewej strony progu `nr`.
@@ -747,6 +760,19 @@ mod testy {
                 }
                 let wypelnienie = zajete / (w.szerokosc + ODSTEP) / s.wysokosc();
                 assert!(wypelnienie > najmniej, "{wielkosc}: {wypelnienie}");
+            }
+        }
+    }
+
+    #[test]
+    fn takie_same_zdjecia_ida_rzedami_od_lewej_do_prawej() {
+        for proporcja in [4.0 / 3.0, 1.5] {
+            for (szer, wielkosc) in (2..=6).flat_map(|w| [(SZER, w), (1400.0, w), (1840.0, w)]) {
+                let s = Siatka::nowa(&[proporcja; 60], szer, WYS, wielkosc);
+                for i in 1..60 {
+                    let (a, b) = (s.pole(i - 1), s.pole(i));
+                    assert!(if b.y == a.y { b.x > a.x } else { b.x == ODSTEP }, "{proporcja} {szer} {wielkosc} {i}: {a:?} {b:?}");
+                }
             }
         }
     }

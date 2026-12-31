@@ -15,7 +15,7 @@ use gpui::{
 };
 use rdzen::{
     gesty::{Cel, Skutek},
-    produkty::{self, Format, Produkt},
+    produkty::{self, Format, Kanal, Produkt},
     tasma::{PIKSELE_NA_MM, Tasma},
     wybor::NAJWIECEJ_FORMATOW,
 };
@@ -23,6 +23,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 /// Kolumna z nazwą formatu.
 const NAZWA: f32 = 190.0;
+const NAZWA_W_OKNIE: f32 = 160.0;
 const ODSTEP_KOLUMN: f32 = 12.0;
 /// Między papierami bez ramki i z ramką.
 const ODSTEP_GRUP: f32 = 36.0;
@@ -192,7 +193,7 @@ impl Kiosk {
         match self.widok_formatow {
             WidokFormatow::Rzeczywisty if self.odbitki.ogladana.is_some() => "Teraz wybierz papier",
             WidokFormatow::Rzeczywisty => "To prawdziwa wielkość odbitek. Dotknij tej, którą chcesz",
-            WidokFormatow::Lista => "Dotknij papieru, na którym chcesz mieć zdjęcia. Możesz wybrać do trzech",
+            WidokFormatow::Lista => "Dotknij papieru, na którym chcesz mieć zdjęcia. Możesz wybrać do czterech",
         }
     }
 
@@ -243,12 +244,74 @@ impl Kiosk {
         (naglowki, wiersze.collect())
     }
 
-    /// Przycisk papieru z ceną. `przewijany`: leży na przewijanej liście.
-    pub fn papier(&self, p: &Produkt, wysokosc: f32, przewijany: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Papier na zamówienie: dotknięcie go dodaje albo usuwa. `przewijany`: leży na przewijanej
+    /// liście.
+    fn papier(&self, p: &Produkt, wysokosc: f32, przewijany: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let kanal = p.kanal;
         let wybrany = self.formaty.contains(&kanal);
         let nieczynny = !wybrany && self.formaty.len() == NAJWIECEJ_FORMATOW;
-        let id: SharedString = format!("p{kanal}").into();
+        self.przycisk_papieru("p", p, wysokosc, przewijany, (wybrany, nieczynny), cx).on_click(cx.listener(move |k, _, _, cx| {
+            if nieczynny {
+                k.zwroc_uwage(cx);
+            } else {
+                k.przelacz_format(kanal, cx);
+            }
+        }))
+    }
+
+    /// Ta sama tabela w oknie: papier dla zaznaczonych zdjęć. Szarych nie da się teraz wybrać.
+    pub fn tabela_dla_zaznaczonych(&self, wybrany: Option<Kanal>, dostepne: &[Kanal], cx: &mut Context<Self>) -> Div {
+        let formaty = produkty::formaty(&self.produkty);
+        let kolumny = produkty::kolumny(&formaty);
+        let naglowki = komorki(&kolumny, |ramka, i, _| {
+            let napis = if i == 0 { nazwa_grupy(ramka) } else { "" };
+            div().text_size(px(DROBNE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(NA_ARKUSZU_DRUGI)).whitespace_nowrap().child(napis)
+        });
+        let wiersze = formaty.iter().map(|f| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(78.0))
+                .child(nazwa_formatu(f, 30.0, NA_ARKUSZU_DRUGI).w(px(NAZWA_W_OKNIE)))
+                .child(komorki(&kolumny, |ramka, _, papier| {
+                    div().children(f.produkt(papier, ramka).map(|p| {
+                        let (kanal, nieczynny) = (p.kanal, !dostepne.contains(&p.kanal));
+                        self.przycisk_papieru("inny", p, 66.0, true, (wybrany == Some(kanal), nieczynny), cx).on_click(cx.listener(
+                            move |k, _, _, cx| {
+                                if !nieczynny {
+                                    k.edycja.inny.kanal = Some(kanal);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    }))
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(div().flex().flex_none().items_center().h(px(40.0)).child(div().flex_none().w(px(NAZWA_W_OKNIE))).child(naglowki))
+            .child(
+                div()
+                    .id("formaty-w-oknie")
+                    .max_h(px(8.0 * 78.0))
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_col().children(wiersze)),
+            )
+    }
+
+    /// Przycisk papieru z ceną.
+    fn przycisk_papieru(
+        &self,
+        id: &str,
+        p: &Produkt,
+        wysokosc: f32,
+        przewijany: bool,
+        (wybrany, nieczynny): (bool, bool),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id: SharedString = format!("{id}{}", p.kanal).into();
         let skorka = styl::papier(wybrany, nieczynny, wcisniety(&id, cx));
         let po_nacisnieciu = styl::papier(wybrany, nieczynny, true).tlo;
         let kolor = skorka.kolor;
@@ -269,13 +332,6 @@ impl Kiosk {
             .child(div().flex_1().min_w_0().font_weight(styl::WAGA_PRZYCISKU).truncate().child(wielka_litera(&p.papier)))
             .child(div().flex_none().text_color(rgb(cena)).child(p.cena.to_string()))
             .child(miejsce(id, przewijany))
-            .on_click(cx.listener(move |k, _, _, cx| {
-                if nieczynny {
-                    k.zwroc_uwage(cx);
-                } else {
-                    k.przelacz_format(kanal, cx);
-                }
-            }))
     }
 
     // ---- podgląd rzeczywisty

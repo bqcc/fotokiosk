@@ -43,7 +43,10 @@ pub const MIEJSCE_TRYBU_LATWEGO: f32 = 280.0;
 #[cfg(test)]
 mod testy {
     use super::*;
-    use crate::styl::{CZERWONY_WCISNIETY, DALEJ, DALEJ_WCISNIETE, NA_DALEJ, WYBRANE_WCISNIETE};
+    use crate::styl::{
+        CZERWONY_WCISNIETY, DALEJ, DALEJ_WCISNIETE, NA_DALEJ, NA_ZAZNACZENIU, WYBRANE_WCISNIETE, ZAZNACZENIE,
+        ZAZNACZENIE_JASNE, ZAZNACZENIE_WCISNIETE,
+    };
 
     fn jasnosc(kolor: u32) -> f64 {
         let k = |przesun: u32| {
@@ -85,6 +88,9 @@ mod testy {
             (BIEL, CZERWONY_WCISNIETY),
             (CZERWONY, CZERWONY_JASNY),
             (NA_ARKUSZU, ARKUSZ_WCISNIETY),
+            (NA_ZAZNACZENIU, ZAZNACZENIE),
+            (NA_ZAZNACZENIU, ZAZNACZENIE_WCISNIETE),
+            (ZAZNACZENIE, ZAZNACZENIE_JASNE),
         ];
         for (tekst, tlo) in pozostale {
             assert!(kontrast(tekst, tlo) >= 4.5, "{tekst:06X} na {tlo:06X}: {:.1}", kontrast(tekst, tlo));
@@ -101,6 +107,7 @@ mod testy {
             (WYBRANE, WYBRANE_WCISNIETE),
             (DALEJ.1, DALEJ_WCISNIETE),
             (CZERWONY, CZERWONY_WCISNIETY),
+            (ZAZNACZENIE, ZAZNACZENIE_WCISNIETE),
         ];
         for (zwykly, wcisniety) in pary {
             assert!(kontrast(zwykly, wcisniety) >= 1.25, "{zwykly:06X}: {:.2}", kontrast(zwykly, wcisniety));

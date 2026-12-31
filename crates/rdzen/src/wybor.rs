@@ -7,10 +7,34 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-/// Numer zdjęcia na liście nośnika. Nie zmienia się przy sortowaniu.
+/// Numer zdjęcia na liście nośnika. Nie zmienia się przy sortowaniu. Kopia ma numer oryginału,
+/// a w najwyższym bajcie swój własny, więc plik i podgląd są wspólne, a zamówienie osobne.
 pub type ZdjecieId = u32;
 
-pub const NAJWIECEJ_FORMATOW: usize = 3;
+const KOPIA: ZdjecieId = 1 << 24;
+/// Tyle razy klient może powielić jedno zdjęcie.
+pub const NAJWIECEJ_KOPII: u32 = 99;
+
+/// Zdjęcie, z którego powstała kopia. Oryginał zwraca siebie.
+pub fn oryginal(id: ZdjecieId) -> ZdjecieId {
+    id % KOPIA
+}
+
+/// Miejsce pliku na liście nośnika, to samo dla zdjęcia i jego kopii.
+pub fn plik(id: ZdjecieId) -> usize {
+    oryginal(id) as usize
+}
+
+/// Która to kopia. Zero: oryginał.
+pub fn numer_kopii(id: ZdjecieId) -> u32 {
+    id / KOPIA
+}
+
+pub fn kopia(id: ZdjecieId, numer: u32) -> ZdjecieId {
+    oryginal(id) + numer * KOPIA
+}
+
+pub const NAJWIECEJ_FORMATOW: usize = 4;
 /// Liczba sztuk musi się zmieścić w trzech cyfrach nazwy zdjęcia dla maszyny.
 pub const NAJWIECEJ_SZTUK: u32 = 999;
 
@@ -41,6 +65,20 @@ impl Pozycja {
             None => Kadrowanie::Cale,
         }
     }
+
+    /// To samo zamówienie na innym papierze. Kadr klienta zostaje w swoim miejscu i dopasowuje
+    /// się do nowej odbitki. `None`: do tego trzeba znać proporcje zdjęcia, a jeszcze ich nie ma.
+    pub fn na_innym(&self, produkt: &Produkt, zdjecie: Option<f32>) -> Option<Pozycja> {
+        let mut nowa = Pozycja { w_poprzek: self.w_poprzek, kadr: None, poprzedni: None, ..*self };
+        if let Some(kadr) = self.kadr {
+            let zdjecie = zdjecie?;
+            let odbitka = nowa.odbitka(produkt, zdjecie);
+            let kadr = kadr.przestawiony(zdjecie, odbitka);
+            let nietknieta = !nowa.w_poprzek && kadr.jest_domyslny(zdjecie, odbitka);
+            nowa.kadr = (!nietknieta).then_some(kadr);
+        }
+        Some(nowa)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -50,7 +88,7 @@ pub struct Suma {
     pub cena: Grosze,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Wybor {
     pozycje: BTreeMap<(ZdjecieId, Kanal), Pozycja>,
 }
@@ -86,16 +124,37 @@ impl Wybor {
         }
     }
 
+    /// Drugie takie samo zdjęcie, żeby wykadrować je inaczej: jedna sztuka w tym formacie i ramka
+    /// na środku. `None`, gdy kopii jest już za dużo.
+    pub fn dodaj_kopie(&mut self, zdjecie: ZdjecieId, kanal: Kanal) -> Option<ZdjecieId> {
+        let mut numery = (1..=NAJWIECEJ_KOPII).map(|numer| kopia(zdjecie, numer));
+        let nowa = numery.find(|&k| self.formaty_zdjecia(k).next().is_none())?;
+        self.ustaw_sztuki(nowa, kanal, 1);
+        Some(nowa)
+    }
+
+    /// Kopie, od najniższych numerów. Kopia bez ani jednej sztuki przestaje istnieć.
+    pub fn kopie(&self) -> impl Iterator<Item = ZdjecieId> + '_ {
+        let mut poprzednia = 0;
+        let zdjecia = self.pozycje.range((KOPIA, 0)..).map(|(&(id, _), _)| id);
+        zdjecia.filter(move |&id| std::mem::replace(&mut poprzednia, id) != id)
+    }
+
     pub fn ustaw_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal, kadr: Kadr) {
         if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
             (p.kadr, p.poprzedni) = (Some(kadr), None);
         }
     }
 
-    pub fn przelacz_pelny(&mut self, zdjecie: ZdjecieId, kanal: Kanal) {
+    pub fn ustaw_pelny(&mut self, zdjecie: ZdjecieId, kanal: Kanal, pelny: bool) {
         if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
-            p.pelny = !p.pelny;
+            p.pelny = pelny;
         }
+    }
+
+    pub fn przelacz_pelny(&mut self, zdjecie: ZdjecieId, kanal: Kanal) {
+        let pelny = self.pozycja(zdjecie, kanal).is_some_and(|p| p.pelny);
+        self.ustaw_pelny(zdjecie, kanal, !pelny);
     }
 
     /// Z powrotem ramka proponowana przez program, pośrodku zdjęcia i ułożona tak jak ono.
@@ -258,6 +317,64 @@ mod testy {
             assert_eq!(co(&w, 206), Kadrowanie::Pelny { w_poprzek: true });
             w.zresetuj_kadr(1, 206);
             assert_eq!(w.pozycja(1, 206), Some(&Pozycja { sztuki: 1, ..Pozycja::default() }));
+        }
+    }
+
+    #[test]
+    fn kopia_ma_wlasne_zamowienie() {
+        let mut w = Wybor::default();
+        w.ustaw_sztuki(7, 204, 5);
+        w.ustaw_kadr(7, 204, Kadr { x: 0.1, y: 0.0, szer: 0.5, wys: 0.5 });
+        let (a, b) = (w.dodaj_kopie(7, 204).unwrap(), w.dodaj_kopie(7, 204).unwrap());
+        assert_eq!([a, b].map(|k| (plik(k), numer_kopii(k))), [(7, 1), (7, 2)]);
+        assert_eq!((plik(7), numer_kopii(7), kopia(b, 1)), (7, 0, a));
+        // Jedna sztuka i ramka od początku, a oryginał się nie zmienia.
+        assert_eq!(w.pozycja(a, 204), Some(&Pozycja { sztuki: 1, ..Pozycja::default() }));
+        assert_eq!(w.pozycja(7, 204).unwrap().sztuki, 5);
+        let suma = w.suma(&[produkt(204, 100)]);
+        assert_eq!((suma.zdjecia, suma.sztuki), (3, 7));
+
+        // Kopia kopii to następna kopia tego samego pliku, a zwolniony numer wraca.
+        w.ustaw_sztuki(a, 206, 1);
+        assert_eq!(w.kopie().collect::<Vec<_>>(), [a, b]);
+        w.ustaw_sztuki(a, 204, 0);
+        assert_eq!(w.kopie().collect::<Vec<_>>(), [a, b]);
+        w.ustaw_sztuki(a, 206, 0);
+        assert_eq!(w.kopie().collect::<Vec<_>>(), [b]);
+        assert_eq!(w.dodaj_kopie(b, 204), Some(a));
+        for _ in 2..NAJWIECEJ_KOPII {
+            assert!(w.dodaj_kopie(7, 204).is_some());
+        }
+        assert_eq!(w.dodaj_kopie(7, 204), None);
+    }
+
+    #[test]
+    fn zamowienie_przeniesione_na_inny_papier() {
+        let z = produkt(204, 100);
+        let na = Produkt { dluzszy_mm: 178.0, krotszy_mm: 127.0, ..produkt(206, 180) };
+        for zdjecie in [4.0 / 3.0, 0.75] {
+            let nietkniete = Pozycja { sztuki: 3, pelny: true, ..Pozycja::default() };
+            assert_eq!(nietkniete.na_innym(&na, None), Some(nietkniete));
+
+            let mut w = Wybor::default();
+            w.ustaw_sztuki(1, 204, 2);
+            let d = Kadr::domyslny(zdjecie, z.proporcja(zdjecie >= 1.0));
+            w.ustaw_kadr(1, 204, Kadr { x: 0.05, y: 0.1, szer: d.szer * 0.5, wys: d.wys * 0.5 });
+            for w_poprzek in [false, true] {
+                let p = *w.pozycja(1, 204).unwrap();
+                assert_eq!((p.w_poprzek, p.na_innym(&na, None)), (w_poprzek, None));
+                let nowa = p.na_innym(&na, Some(zdjecie)).unwrap();
+                let (stary, k) = (p.kadr.unwrap(), nowa.kadr.unwrap());
+                assert!(k.poprawny() && (nowa.sztuki, nowa.w_poprzek) == (2, w_poprzek));
+                let proporcja = k.szer * zdjecie / k.wys;
+                assert!((proporcja / nowa.odbitka(&na, zdjecie) - 1.0).abs() < 1e-3);
+                // Ramka obejmuje to samo miejsce na zdjęciu.
+                assert!((k.x + k.szer / 2.0 - stary.x - stary.szer / 2.0).abs() < 0.05, "{stary:?} {k:?}");
+                // Taki sam rozmiar papieru: ta sama ramka.
+                let ta_sama = p.na_innym(&z, Some(zdjecie)).unwrap().kadr.unwrap();
+                assert!((ta_sama.x - stary.x).abs() + (ta_sama.szer - stary.szer).abs() < 1e-4);
+                w.przestaw_ramke(1, &z, zdjecie);
+            }
         }
     }
 

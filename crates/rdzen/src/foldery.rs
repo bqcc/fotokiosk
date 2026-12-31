@@ -28,23 +28,28 @@ pub struct Zawartosc {
 }
 
 impl Zawartosc {
-    /// `sciezki` wszystkich zdjęć, względem nośnika, w kolejności numerów. `otwarty`: nazwy
-    /// kolejnych folderów od nośnika do tego, który widać.
-    pub fn nowa<'a>(sciezki: impl Iterator<Item = &'a Path>, otwarty: &[OsString]) -> Self {
+    /// `sciezki` wszystkich zdjęć, względem nośnika, w kolejności numerów. Zdjęć, których nie
+    /// przepuszcza `widac`, jakby nie było. `otwarty`: nazwy kolejnych folderów od nośnika do
+    /// tego, który widać. Zdjęcia są w kolejności numerów.
+    pub fn nowa<'a>(
+        sciezki: impl Iterator<Item = &'a Path>,
+        widac: impl Fn(ZdjecieId) -> bool,
+        otwarty: &[OsString],
+    ) -> Self {
         let mut foldery: Vec<Folder> = Vec::new();
         let mut numery: HashMap<&OsStr, usize> = HashMap::new();
-        let mut zdjecia: Vec<(ZdjecieId, &OsStr)> = Vec::new();
+        let mut zdjecia = Vec::new();
         let mut gdzie = Vec::new();
         for (id, sciezka) in sciezki.enumerate() {
             let id = id as ZdjecieId;
             let mut czesci = sciezka.iter();
             gdzie.push(None);
-            if !otwarty.iter().all(|nazwa| czesci.next() == Some(nazwa)) {
+            if !widac(id) || !otwarty.iter().all(|nazwa| czesci.next() == Some(nazwa)) {
                 continue;
             }
             let Some(nazwa) = czesci.next() else { continue };
             if czesci.next().is_none() {
-                zdjecia.push((id, nazwa));
+                zdjecia.push(id);
                 continue;
             }
             let nr = *numery.entry(nazwa).or_insert_with(|| {
@@ -56,14 +61,13 @@ impl Zawartosc {
         }
 
         let mut kolejnosc: Vec<_> = (0..foldery.len()).collect();
-        kolejnosc.sort_by_cached_key(|&nr| klucz(&foldery[nr].nazwa));
+        kolejnosc.sort_by_cached_key(|&nr| klucz_nazwy(&foldery[nr].nazwa));
         let mut miejsce = vec![0; foldery.len()];
         kolejnosc.iter().enumerate().for_each(|(nowe, &stare)| miejsce[stare] = nowe);
         gdzie.iter_mut().flatten().for_each(|nr| *nr = miejsce[*nr]);
-        zdjecia.sort_by_cached_key(|(_, nazwa)| klucz(nazwa));
         Self {
             foldery: kolejnosc.into_iter().map(|nr| foldery[nr].clone()).collect(),
-            zdjecia: zdjecia.into_iter().map(|(id, _)| id).collect(),
+            zdjecia,
             gdzie,
         }
     }
@@ -80,7 +84,7 @@ impl Zawartosc {
 
 /// Kolejność nazw, jakiej spodziewa się człowiek: „Dzień 2” przed „Dzień 10”, „Ślub” obok
 /// „Spacer”, a wielkość liter bez znaczenia.
-fn klucz(nazwa: &OsStr) -> (Vec<Znak>, OsString) {
+pub fn klucz_nazwy(nazwa: &OsStr) -> (Vec<Znak>, OsString) {
     let mut znaki = Vec::new();
     for c in nazwa.to_string_lossy().chars().flat_map(char::to_lowercase) {
         match (c.to_digit(10), znaki.last_mut()) {
@@ -104,7 +108,7 @@ fn klucz(nazwa: &OsStr) -> (Vec<Znak>, OsString) {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Znak {
+pub enum Znak {
     Liczba(u128),
     Litera(char, u8),
 }
@@ -185,7 +189,7 @@ mod testy {
 
     fn zawartosc(sciezki: &[&str], otwarty: &[&str]) -> Zawartosc {
         let otwarty: Vec<_> = otwarty.iter().map(OsString::from).collect();
-        Zawartosc::nowa(sciezki.iter().map(Path::new), &otwarty)
+        Zawartosc::nowa(sciezki.iter().map(Path::new), |_| true, &otwarty)
     }
 
     fn nazwy(z: &Zawartosc) -> Vec<(&str, usize, ZdjecieId)> {
@@ -213,7 +217,7 @@ mod testy {
 
         let z = zawartosc(&NOSNIK, &["Wakacje"]);
         assert_eq!(nazwy(&z), [("Dzień 2", 2, 2), ("Dzień 10", 1, 1)]);
-        assert_eq!(z.zdjecia, [5, 4]);
+        assert_eq!(z.zdjecia, [4, 5]);
         assert_eq!(z.policz([0, 3, 5, 7].into_iter()), [1, 0]);
 
         let z = zawartosc(&NOSNIK, &["Wakacje", "Dzień 10"]);
@@ -224,9 +228,20 @@ mod testy {
     }
 
     #[test]
+    fn filtr_ukrywa_takze_foldery() {
+        let widac = |id| [2, 3, 5].contains(&id);
+        let z = Zawartosc::nowa(NOSNIK.iter().map(Path::new), widac, &[]);
+        assert_eq!(nazwy(&z), [("Wakacje", 3, 2)]);
+        assert!(z.zdjecia.is_empty());
+        assert_eq!(z.policz([1, 2, 5, 7].into_iter()), [2]);
+        let z = Zawartosc::nowa(NOSNIK.iter().map(Path::new), widac, &["Wakacje".into()]);
+        assert_eq!((nazwy(&z), z.zdjecia.clone()), (vec![("Dzień 2", 2, 2)], vec![5]));
+    }
+
+    #[test]
     fn kolejnosc_nazw_jak_w_eksploratorze() {
         let mut nazwy = ["zoo", "Żaba", "Źródło", "ślub", "spacer", "Szkoła", "IMG_100", "img_20", "2026", "łódka", "lato"];
-        nazwy.sort_by_cached_key(|n| klucz(OsStr::new(n)));
+        nazwy.sort_by_cached_key(|n| klucz_nazwy(OsStr::new(n)));
         assert_eq!(nazwy, ["2026", "img_20", "IMG_100", "lato", "łódka", "spacer", "Szkoła", "ślub", "zoo", "Źródło", "Żaba"]);
     }
 

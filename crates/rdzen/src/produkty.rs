@@ -68,6 +68,21 @@ impl Produkt {
     }
 }
 
+/// Zamówienie nad zdjęciem ma mało miejsca, więc nazwa papieru ma tam krótsze formy.
+impl Produkt {
+    /// „10x15 mat ramka”.
+    pub fn nazwa_krotsza(&self) -> String {
+        let ramka = if self.biala_ramka { " ramka" } else { "" };
+        format!("{} {}{ramka}", self.format, self.papier)
+    }
+
+    /// „10x15MR”: pierwsza litera papieru i R, gdy jest ramka.
+    pub fn skrot(&self) -> String {
+        let papier: String = self.papier.chars().take(1).flat_map(char::to_uppercase).collect();
+        format!("{}{papier}{}", self.format, if self.biala_ramka { "R" } else { "" })
+    }
+}
+
 /// Jedna wielkość odbitki i wszystkie papiery, na których można ją zamówić.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Format<'a> {
@@ -244,6 +259,9 @@ mod testy {
         assert_eq!(p.iter().filter(|p| p.biala_ramka).count(), 8);
         let p203 = p.iter().find(|p| p.kanal == 203).unwrap();
         assert_eq!((p203.nazwa().as_str(), p203.cena), ("10x15 błysk", Grosze(100)));
+        let z_ramka = Produkt { biala_ramka: true, ..p203.clone() };
+        assert_eq!([p203, &z_ramka].map(Produkt::nazwa_krotsza), ["10x15 błysk", "10x15 błysk ramka"]);
+        assert_eq!([p203, &z_ramka].map(Produkt::skrot), ["10x15B", "10x15BR"]);
         assert!((p203.proporcja(true) - 1.52).abs() < 0.001);
         // 18x24 ma w pliku strony w odwrotnej kolejności niż 10x15.
         let p80 = p.iter().find(|p| p.kanal == 80).unwrap();

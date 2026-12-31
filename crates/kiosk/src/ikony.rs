@@ -52,6 +52,16 @@ ikony! {
     /// Kadr z powrotem taki jak na początku.
     RESET = "reset.svg";
     FILTR = "filtr.svg";
+    /// Więcej możliwości.
+    KROPKI = "kropki.svg";
+    DUPLIKAT = "duplikat.svg";
+    SORTUJ = "sortuj.svg";
+    NAZWA = "nazwa.svg";
+    ROZMIAR = "rozmiar.svg";
+    ZAZNACZ = "zaznacz.svg";
+    /// Od jednego zdjęcia do drugiego.
+    ZAKRES = "zakres.svg";
+    EDYTUJ = "edytuj.svg";
     /// Kasowanie ostatniego znaku.
     COFNIJ = "cofnij.svg";
     SHIFT = "shift.svg";

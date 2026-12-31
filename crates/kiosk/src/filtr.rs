@@ -1,4 +1,4 @@
-//! Okno filtra w trybie „wg daty”: kolejność zdjęć i zakres dni wybierany w kalendarzu.
+//! Okna „Filtruj” i „Sortuj”: zakres dni wybierany w kalendarzu i kolejność zdjęć na liście.
 
 use crate::{
     aplikacja::Kiosk,
@@ -9,7 +9,10 @@ use crate::{
     styl::{self, Skorka},
 };
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
-use rdzen::daty::{self, DNI_TYGODNIA, Dzien, Filtr, Miesiac};
+use rdzen::{
+    daty::{self, DNI_TYGODNIA, Dzien, Filtr, Miesiac},
+    kolejnosc::{Kolejnosc, Wedlug},
+};
 use std::collections::BTreeMap;
 
 /// Filtr, który klient właśnie ustawia. Lista dostanie go po zatwierdzeniu.
@@ -63,7 +66,7 @@ impl Kiosk {
             .gap(px(28.0))
             .text_color(rgb(NA_ARKUSZU))
             .child(naglowek)
-            .child(div().flex().gap(px(48.0)).child(self.kolejnosc_i_zakres(cx)).child(self.kalendarz(cx)))
+            .child(div().flex().gap(px(48.0)).child(self.zakres_dat(cx)).child(self.kalendarz(cx)))
             .child(
                 div()
                     .flex()
@@ -93,18 +96,70 @@ impl Kiosk {
             )
     }
 
-    fn kolejnosc_i_zakres(&self, cx: &mut Context<Self>) -> Div {
+    /// Jedno dotknięcie układa listę i zamyka okno.
+    pub fn okno_kolejnosci(&self, cx: &mut Context<Self>) -> Div {
+        const MOZLIWOSCI: [(Wedlug, &str, &str, [&str; 2]); 3] = [
+            (Wedlug::Data, ikony::KALENDARZ, "Wg dat", ["Od najnowszych", "Od najstarszych"]),
+            (Wedlug::Nazwa, ikony::NAZWA, "Wg nazw plików", ["Od A do Z", "Od Z do A"]),
+            (Wedlug::Rozmiar, ikony::ROZMIAR, "Wg rozmiaru plików", ["Od największych", "Od najmniejszych"]),
+        ];
+        let teraz = self.kolejnosc_zdjec();
+        let wiersze = MOZLIWOSCI.map(|(wedlug, znak, nazwa, napisy)| {
+            // Po lewej to, czego klienci szukają częściej.
+            let malejaco = wedlug != Wedlug::Nazwa;
+            let przyciski = [malejaco, !malejaco].into_iter().zip(napisy).map(|(malejaco, napis)| {
+                let nowa = Kolejnosc { wedlug, malejaco };
+                let wybrana = nowa == teraz;
+                let (tlo, obrys, ptaszek, _) = styl::kolko_papieru(wybrana, false);
+                let id: SharedString = format!("kolejnosc-{wedlug:?}-{malejaco}").into();
+                let skorka = styl::papier(wybrana, false, wcisniety(&id, cx));
+                wiersz(id, skorka, styl::papier(wybrana, false, true))
+                    .flex_1()
+                    .child(kolko_wyboru(wybrana, tlo, obrys, ptaszek))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(napis))
+                    .on_click(cx.listener(move |k, _, _, cx| k.ustaw_kolejnosc(nowa, cx)))
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .child(ikona(znak, 40.0, styl::ARKUSZ_AKCENT))
+                .child(div().flex_none().w(px(270.0)).font_weight(FontWeight::SEMIBOLD).child(nazwa))
+                .children(przyciski.collect::<Vec<_>>())
+        });
+        styl::arkusz()
+            .w(px(1080.0))
+            .p(px(36.0))
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .text_color(rgb(NA_ARKUSZU))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(20.0))
+                    .child(kolo(ikony::SORTUJ, 72.0, styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(TYTUL))
+                            .line_height(px(52.0))
+                            .font_weight(styl::WAGA_TYTULU)
+                            .child("Jak ułożyć zdjęcia?"),
+                    )
+                    .child(
+                        Przycisk::nowy("kolejnosc-zamknij", "", Wyglad::Arkusz)
+                            .ikona_przed(ikony::KRZYZYK)
+                            .szerokosc(72.0)
+                            .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx))),
+                    ),
+            )
+            .children(wiersze)
+    }
+
+    fn zakres_dat(&self, cx: &mut Context<Self>) -> Div {
         let Szkic { filtr, koniec, .. } = self.szkic;
-        let kolejnosc = |id: &'static str, napis: &'static str, od_najstarszych: bool, cx: &mut Context<Self>| {
-            let wybrana = filtr.od_najstarszych == od_najstarszych;
-            let (tlo, obrys, ptaszek, _) = styl::kolko_papieru(wybrana, false);
-            wiersz(id, styl::papier(wybrana, false, wcisniety(&id.into(), cx)), styl::papier(wybrana, false, true))
-                .child(kolko_wyboru(wybrana, tlo, obrys, ptaszek))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(napis))
-                .on_click(cx.listener(move |k, _, _, cx| {
-                    k.zmien_szkic(cx, |s| s.filtr.od_najstarszych = od_najstarszych);
-                }))
-        };
         let granica = |id: &'static str, napis: &'static str, dzien: Option<Dzien>, bez: &'static str, to_koniec: bool, cx: &mut Context<Self>| {
             let teraz = koniec == to_koniec;
             let skorka = |wcisniety: bool| match (teraz, wcisniety) {
@@ -112,7 +167,7 @@ impl Kiosk {
                 (true, _) => Skorka::plaska(ARKUSZ_WYBRANY, NA_ARKUSZU, WYBRANE),
                 _ => Skorka::plaska(ARKUSZ, NA_ARKUSZU, ARKUSZ_OBRYS),
             };
-            wiersz(id, skorka(wcisniety(&id.into(), cx)), skorka(true))
+            wiersz(id.into(), skorka(wcisniety(&id.into(), cx)), skorka(true))
                 .child(ikona(ikony::KALENDARZ, 30.0, if teraz { ZNAK } else { NA_ARKUSZU_DRUGI }))
                 .child(div().w(px(36.0)).text_color(rgb(NA_ARKUSZU_DRUGI)).child(napis))
                 .child(
@@ -128,17 +183,13 @@ impl Kiosk {
                     });
                 }))
         };
-        let etykieta = |napis: &'static str| div().text_size(px(DUZE)).font_weight(FontWeight::BOLD).child(napis);
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(etykieta("Kolejność"))
-            .child(kolejnosc("filtr-najnowsze", "Od najnowszych", false, cx))
-            .child(kolejnosc("filtr-najstarsze", "Od najstarszych", true, cx))
-            .child(etykieta("Zakres dat").mt(px(22.0)))
+            .child(div().text_size(px(DUZE)).font_weight(FontWeight::BOLD).child("Zakres dat"))
             .child(granica("filtr-od", "Od", filtr.od, "pierwszego zdjęcia", false, cx))
             .child(granica("filtr-do", "Do", filtr.do_, "ostatniego zdjęcia", true, cx))
     }
@@ -254,10 +305,10 @@ fn napis_pokaz(ile: usize) -> String {
     if ile == 0 { "Nie ma zdjęć z tych dni".into() } else { format!("Pokaż {}", zdjec(ile)) }
 }
 
-/// Jedna z możliwości po lewej stronie okna.
-fn wiersz(id: &'static str, skorka: Skorka, pod_palcem: Skorka) -> Stateful<Div> {
+/// Jedna z możliwości w oknie.
+fn wiersz(id: SharedString, skorka: Skorka, pod_palcem: Skorka) -> Stateful<Div> {
     let tlo = pod_palcem.tlo;
-    ubierz(div().id(id), skorka)
+    ubierz(div().id(id.clone()), skorka)
         .relative()
         .flex()
         .items_center()
@@ -266,5 +317,5 @@ fn wiersz(id: &'static str, skorka: Skorka, pod_palcem: Skorka) -> Stateful<Div>
         .px(px(18.0))
         .rounded(px(PROMIEN))
         .active(move |s| s.bg(tlo))
-        .child(miejsce(id.into(), false))
+        .child(miejsce(id, false))
 }

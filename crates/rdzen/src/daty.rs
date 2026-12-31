@@ -70,10 +70,9 @@ pub fn pierwszy_dzien_tygodnia((rok, miesiac): Miesiac) -> usize {
     (niedziela_zero as usize + 6) % 7
 }
 
-/// Które zdjęcia widać w trybie „wg daty” i w jakiej kolejności.
+/// Z których dni widać zdjęcia.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Filtr {
-    pub od_najstarszych: bool,
     /// Pierwszy i ostatni dzień zakresu, razem z nimi. `None`: bez ograniczenia z tej strony.
     pub od: Option<Dzien>,
     pub do_: Option<Dzien>,

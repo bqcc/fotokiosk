@@ -3,7 +3,7 @@
 //! Tu nie ma żadnych decyzji: stan zmienia `aplikacja`.
 
 use crate::{
-    aplikacja::{BRZEG_SUWAKA, Ekran, Kiosk, Okno, SUWAK, Sortowanie, UCHWYT_SUWAKA},
+    aplikacja::{BRZEG_SUWAKA, Ekran, Kiosk, Okno, Przegladanie, SUWAK, UCHWYT_SUWAKA},
     czesci::*,
     dotyk::Faza,
     ikony::{self, ikona},
@@ -20,8 +20,9 @@ use nosniki::{Nosnik, Rodzaj};
 use rdzen::{
     daty,
     foldery::{Okruszek, okruszki},
+    kolejnosc::{Wedlug, rozmiar_pliku},
     siatka::WIELKOSCI,
-    wybor::{Suma, ZdjecieId, odmien},
+    wybor::{Suma, ZdjecieId, numer_kopii, odmien, plik},
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
@@ -119,24 +120,43 @@ impl Kiosk {
             }))
     }
 
-    pub fn zakladki_kolejnosci(&self, cx: &mut Context<Self>) -> Div {
-        let sort = |id: &'static str, znak, tekst: &'static str, s: Sortowanie, cx: &mut Context<Self>| {
-            zakladka(id, Some(znak), tekst, self.sortowanie == s, cx)
-                .on_click(cx.listener(move |k, _, _, cx| k.ustaw_sortowanie(s, cx)))
+    pub fn zakladki_przegladania(&self, cx: &mut Context<Self>) -> Div {
+        let widok = |id: &'static str, napis: &'static str, p: Przegladanie, cx: &mut Context<Self>| {
+            zakladka(id, None, napis, self.przegladanie == p, cx)
+                .on_click(cx.listener(move |k, _, _, cx| k.ustaw_przegladanie(p, cx)))
         };
         styl::grupa()
-            .child(sort("wg-daty", ikony::KALENDARZ, "Wg daty", Sortowanie::Data, cx))
-            .child(sort("foldery", ikony::FOLDER, "Foldery", Sortowanie::Foldery, cx))
+            .child(widok("wszystkie", "Wszystkie", Przegladanie::Wszystkie, cx))
+            .child(widok("foldery", "Foldery", Przegladanie::Foldery, cx))
     }
 
-    /// Kolejność i zakres dat. W folderach nie ma czego filtrować.
-    pub fn przycisk_filtru(&self, cx: &mut Context<Self>) -> Option<Przycisk> {
-        (self.sortowanie == Sortowanie::Data).then(|| {
-            Przycisk::nowy("filtruj", "Filtruj", Wyglad::Zwykly)
-                .ikona_przed(ikony::FILTR)
-                .wysokosc(64.0)
-                .klik(cx.listener(|k, _, _, cx| k.otworz_filtr(cx)))
-        })
+    pub fn przycisk_sortowania(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("sortuj", "Sortuj", Wyglad::Zwykly).ikona_przed(ikony::SORTUJ).wysokosc(64.0).klik(cx.listener(
+            |k, _, _, cx| {
+                k.okno = Some(Okno::Kolejnosc);
+                cx.notify();
+            },
+        ))
+    }
+
+    pub fn przycisk_filtru(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("filtruj", "Filtruj", Wyglad::Zwykly)
+            .ikona_przed(ikony::FILTR)
+            .wysokosc(64.0)
+            .klik(cx.listener(|k, _, _, cx| k.otworz_filtr(cx)))
+    }
+
+    /// Wejście do trybu zaznaczania i wyjście z niego, zawsze w tym samym miejscu.
+    pub fn przycisk_zaznaczania(&self, cx: &mut Context<Self>) -> Przycisk {
+        let (napis, znak, wyglad) = match self.zaznaczenie {
+            Some(_) => ("Gotowe", ikony::PTASZEK, Wyglad::NaZaznaczaniu),
+            None => ("Zaznacz", ikony::ZAZNACZ, Wyglad::Zwykly),
+        };
+        Przycisk::nowy("zaznacz", napis, wyglad)
+            .ikona_przed(znak)
+            .wysokosc(64.0)
+            .szerokosc(190.0)
+            .klik(cx.listener(|k, _, _, cx| k.przelacz_zaznaczanie(cx)))
     }
 
     pub fn przyciski_wielkosci(&self, wysokosc: f32, cx: &mut Context<Self>) -> Div {
@@ -145,7 +165,7 @@ impl Kiosk {
             Przycisk::nowy(id, "", Wyglad::Zwykly)
                 .ikona_przed(znak)
                 .wysokosc(wysokosc)
-                .szerokosc(84.0)
+                .szerokosc(76.0)
                 .wylaczony(!WIELKOSCI.contains(&nowe))
                 .klik(cx.listener(move |k, _, _, cx| {
                     k.ustaw_wielkosc(nowe, None);
@@ -156,19 +176,19 @@ impl Kiosk {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(14.0))
+            .gap(px(12.0))
             .child(wielkosc("mniejsze", ikony::LUPA_MINUS, teraz + 1, cx))
             .child(wielkosc("wieksze", ikony::LUPA_PLUS, teraz - 1, cx))
     }
 
-    /// Który z wybranych formatów dostaje następne zaznaczone zdjęcie.
+    /// Który z wybranych formatów dostaje następne wybrane zdjęcie.
     pub fn zakladki_formatow(&self, cx: &mut Context<Self>) -> Div {
         styl::grupa().children(self.formaty.iter().enumerate().map(|(i, &kanal)| {
             let produkt = self.produkt(kanal);
             let wybrany = i == self.format;
             let sztuki = self.wybor.suma(std::slice::from_ref(produkt)).sztuki;
             let (tlo, kolor) = if wybrany { (NA_WYBRANYM, WYBRANE) } else { (WYBRANE_JASNE, ZNAK) };
-            zakladka(format!("f{kanal}"), wybrany.then_some(ikony::PTASZEK), produkt.nazwa(), wybrany, cx)
+            zakladka(format!("f{kanal}"), wybrany.then_some(ikony::PTASZEK), produkt.nazwa_krotsza(), wybrany, cx)
                 .children((sztuki > 0).then(|| {
                     div()
                         .min_w(px(40.0))
@@ -250,8 +270,8 @@ impl Kiosk {
         let wszystkie = self.zdjecia.len();
         if !self.lista_gotowa {
             format!("szukam: {wszystkie}")
-        } else if self.ekran == Ekran::Zdjecia && self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres() {
-            format!("{} z {wszystkie} {}", self.kolejnosc.len(), if wszystkie == 1 { "zdjęcia" } else { "zdjęć" })
+        } else if self.ekran == Ekran::Zdjecia && self.filtr.ma_zakres() {
+            format!("{} z {wszystkie} {}", self.ile_po_filtrze(), if wszystkie == 1 { "zdjęcia" } else { "zdjęć" })
         } else {
             zdjec(wszystkie)
         }
@@ -311,21 +331,30 @@ impl Kiosk {
         })
     }
 
-    /// Data i nazwa pliku, a w folderze sama nazwa.
+    /// To, wg czego ułożone są zdjęcia, i nazwa pliku.
     pub fn podpis(&self, id: ZdjecieId) -> Podpis {
-        let data = (self.sortowanie == Sortowanie::Data).then(|| self.dzien(id)).flatten();
-        Podpis { data: data.map(|d| daty::krotko(d).into()), nazwa: self.nazwa_pliku(id).into() }
+        let gora = match self.kolejnosc_zdjec().wedlug {
+            Wedlug::Data => self.dzien(id).map(daty::krotko),
+            Wedlug::Rozmiar => Some(rozmiar_pliku(self.zdjecia[plik(id)].rozmiar)),
+            Wedlug::Nazwa => None,
+        };
+        let nazwa = match numer_kopii(id) {
+            0 => self.nazwa_pliku(id),
+            nr => format!("{} (kopia {nr})", self.nazwa_pliku(id)),
+        };
+        Podpis { gora: gora.map(Into::into), nazwa: nazwa.into() }
     }
 
     fn nazwa_pliku(&self, id: ZdjecieId) -> String {
-        self.zdjecia[id as usize].sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.zdjecia[plik(id)].sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// Dokąd dojechał suwak: pełna data albo nazwa pliku.
+    /// Dokąd dojechał suwak: pełna data, nazwa albo rozmiar pliku.
     fn dymek(&self, id: ZdjecieId) -> String {
-        match self.sortowanie {
-            Sortowanie::Data => self.dzien(id).map(daty::slownie).unwrap_or_default(),
-            Sortowanie::Foldery => self.nazwa_pliku(id),
+        match self.kolejnosc_zdjec().wedlug {
+            Wedlug::Data => self.dzien(id).map(daty::slownie).unwrap_or_default(),
+            Wedlug::Nazwa => self.nazwa_pliku(id),
+            Wedlug::Rozmiar => rozmiar_pliku(self.zdjecia[plik(id)].rozmiar),
         }
     }
 
@@ -348,7 +377,7 @@ impl Kiosk {
     fn pusta_lista(&self) -> Div {
         let tekst = if !self.lista_gotowa {
             "Szukam zdjęć…"
-        } else if self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres() {
+        } else if self.filtr.ma_zakres() {
             "Nie ma zdjęć z tych dni"
         } else {
             "Nie ma tu zdjęć do pokazania"
@@ -475,8 +504,12 @@ impl Kiosk {
     /// Okno nad przyciemnionym ekranem.
     fn nakladka(&self, okno: Okno, cx: &mut Context<Self>) -> AnyElement {
         let karta = match okno {
+            Okno::Opcje => return self.menu_opcji(cx).into_any_element(),
             Okno::Filtr => self.okno_filtru(cx),
+            Okno::Kolejnosc => self.okno_kolejnosci(cx),
             Okno::Sztuki => self.okno_sztuk(cx),
+            Okno::Edycja => self.okno_edycji(cx),
+            Okno::InnyFormat => self.okno_innego_formatu(cx),
             _ => self.okno_pytania(okno, cx),
         };
         // Krótkie pojawienie się: widać, że to nowe okno nad ekranem, a nie inny ekran.
@@ -490,13 +523,70 @@ impl Kiosk {
             .justify_center()
             .bg(rgba(styl::ZASLONA))
             .child(
-                // Przyciski spod okna nie mogą reagować na palec.
-                canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0(),
+                zaslon_przyciski(),
             )
             .child(karta.with_animation(("okno", okno as usize), wejscie, |karta, t| {
                 karta.opacity(t).mt(px((1.0 - t) * 48.0))
             }))
             .into_any_element()
+    }
+
+    /// Menu przy trzech kropkach aktywnego zdjęcia. Reszta ekranu zostaje jasna, a dotknięcie
+    /// poza menu je zamyka.
+    fn menu_opcji(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const SZER: f32 = 440.0;
+        const ODSTEP: f32 = 14.0;
+        let kropki = self.miejsce_opcji().unwrap_or_default();
+        let prawo = (kropki.x + kropki.szer).max(SZER + ODSTEP);
+        let pozycja = |id: &'static str, znak, napis: &'static str, opis: &'static str| {
+            let id: SharedString = id.into();
+            let skorka = |wcisnieta: bool| if wcisnieta { ARKUSZ_WCISNIETY } else { ARKUSZ };
+            div()
+                .id(id.clone())
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(20.0))
+                .min_h(px(100.0))
+                .px(px(20.0))
+                .rounded(px(PROMIEN))
+                .bg(rgb(skorka(wcisniety(&id, cx))))
+                .active(move |s| s.bg(rgb(skorka(true))))
+                .child(ikona(znak, 40.0, ZNAK))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(DUZE)).line_height(px(36.0)).font_weight(FontWeight::SEMIBOLD).child(napis))
+                        .child(div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(NA_ARKUSZU_DRUGI)).child(opis)),
+                )
+                .child(miejsce(id, false))
+        };
+        let menu = styl::arkusz()
+            .absolute()
+            .left(px(prawo - SZER))
+            .w(px(SZER))
+            .p(px(10.0))
+            .border_1()
+            .border_color(rgb(ARKUSZ_LINIA))
+            .text_color(rgb(NA_ARKUSZU))
+            .occlude()
+            .child(
+                pozycja("opcje-duplikuj", ikony::DUPLIKAT, "Duplikuj", "To samo zdjęcie z inną ramką")
+                    .on_click(cx.listener(|k, _, _, cx| k.duplikuj(cx))),
+            );
+        // Nad narzędziami jest zdjęcie, więc menu otwiera się pod nimi, jeśli tylko ma tam miejsce.
+        let pod = kropki.y + kropki.wys + ODSTEP;
+        let menu = if pod + 130.0 < 1080.0 { menu.top(px(pod)) } else { menu.top(px(kropki.y - ODSTEP - 122.0)) };
+        div()
+            .id("opcje-zaslona")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(zaslon_przyciski())
+            .child(miejsce("opcje-zaslona".into(), false))
+            .on_click(cx.listener(|k, _, _, cx| k.okno_zostan(cx)))
+            .child(menu)
     }
 
     fn okno_pytania(&self, okno: Okno, cx: &mut Context<Self>) -> Div {
@@ -669,7 +759,9 @@ impl Kiosk {
                 dalej: Some(("Zakończ", Wyglad::Dalej)),
             },
             Okno::NieWyslano => self.niepowodzenie(),
-            Okno::Filtr | Okno::Sztuki => unreachable!("mają własny wygląd"),
+            Okno::Filtr | Okno::Kolejnosc | Okno::Sztuki | Okno::Opcje | Okno::Edycja | Okno::InnyFormat => {
+                unreachable!("mają własny wygląd")
+            }
         }
     }
 
@@ -714,7 +806,7 @@ impl Kiosk {
                 .bg(rgb(styl::ARKUSZ_AKCENT_JASNY))
         };
         let zdjecia = wybrane[..ile].iter().map(|&id| {
-            pole().children(self.podglady.daj(id).map(|w| {
+            pole().children(self.podglad(id).map(|w| {
                 img(w.obraz.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(styl::ROG_ZDJECIA))
             }))
         });
@@ -763,6 +855,11 @@ impl Kiosk {
                 ostrzezenie("To wersja próbna. Zlecenie nie trafi do druku.").mt(px(12.0))
             }))
     }
+}
+
+/// Przyciski spod okna nie mogą reagować na palec.
+fn zaslon_przyciski() -> impl IntoElement {
+    canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// Tyle nazw złych zdjęć mieści się w oknie.

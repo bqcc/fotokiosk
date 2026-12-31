@@ -3,6 +3,7 @@
 mod aplikacja;
 mod czesci;
 mod dotyk;
+mod edycja;
 mod ekrany;
 mod filtr;
 mod formaty;

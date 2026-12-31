@@ -253,6 +253,7 @@ fn losowe(ile: usize) -> Result<Vec<String>, Blad> {
 mod testy {
     use super::*;
     use crate::konto::pole;
+    use rdzen::kadr::Kadr;
 
     const O10X15: Odbitka = Odbitka { dluzszy: 1915, krotszy: 1260, jakosc: 90 };
 
@@ -333,6 +334,25 @@ mod testy {
         let dziennik = fs::read_dir(dane.join("Dziennik")).unwrap().next().unwrap().unwrap().path();
         let dziennik = fs::read_to_string(dziennik).unwrap();
         assert!(dziennik.contains("o0100656: pozycji 3, sztuk 124") && !dziennik.contains("lub"));
+    }
+
+    /// Duplikat zdjęcia: ten sam plik i papier, inny kadr.
+    #[test]
+    fn to_samo_zdjecie_z_dwoma_kadrami_to_dwie_odbitki() {
+        let (dane, nosnik) = kiosk("wysylka-duplikat");
+        let w = Wysylka::otworz(&dane).unwrap().unwrap();
+        let plik = nosnik.join("a.png");
+        // Lewa połowa jest ciemna, prawa jasna, więc oba kadry dają różne obrazy.
+        image::RgbImage::from_fn(600, 400, |x, _| image::Rgb([if x < 300 { 10 } else { 240 }; 3])).save(&plik).unwrap();
+        let kadr = |x| Kadrowanie::Wytnij(Kadr { x, y: 0.0, szer: 0.5, wys: 0.5 });
+        let pozycje = [0.0, 0.5, 0.0].map(|x| Pozycja { kadr: kadr(x), ..pozycja(&plik, 203, 1) });
+        w.wyslij(&pozycje, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let m = Magazyn::otworz(&dane, Dziennik::default()).unwrap();
+        let z = &m.lista()[0];
+        assert_eq!(z.pliki.len(), 4);
+        let jpg = |i: usize| m.czytaj_plik(&z.nazwa, &z.pliki[i].0).unwrap();
+        assert!(jpg(0) != jpg(1) && jpg(0) == jpg(2));
     }
 
     #[test]

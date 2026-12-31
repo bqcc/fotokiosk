@@ -3,7 +3,7 @@
 
 use super::{Karta, Narzedzia, Skorka, Stan, cien, cien_wewnatrz, przejscie};
 use crate::{
-    aplikacja::{Ekran, Kiosk, Sortowanie},
+    aplikacja::{Ekran, Kiosk, Przegladanie},
     czesci::*,
     ekrany::{NOSNIKI, ikona_nosnika, opis_nosnika, sztuk},
     formaty::{WYSOKOSC_ODBITEK, WidokFormatow},
@@ -60,6 +60,11 @@ pub const NA_ARKUSZU_DRUGI: u32 = TEKST_DRUGI;
 pub const ARKUSZ_AKCENT: u32 = WYBRANE;
 pub const ARKUSZ_AKCENT_JASNY: u32 = WYBRANE_JASNE;
 pub const RAMKA_ODBITKI: u32 = WYBRANE;
+/// Tryb zaznaczania ma własny kolor, bo niebieskie jest wszystko, co idzie do druku.
+pub const ZAZNACZENIE: u32 = 0x0B6B47;
+pub const ZAZNACZENIE_WCISNIETE: u32 = 0x053D28;
+pub const ZAZNACZENIE_JASNE: u32 = 0xDDF1E8;
+pub const NA_ZAZNACZENIU: u32 = 0xFFFFFF;
 pub const ZASLONA: u32 = 0x0B122099;
 
 #[cfg(test)]
@@ -76,7 +81,12 @@ pub const TECZKA: u32 = 0xFFFFFFFF;
 pub const TECZKA_WCISNIETA: u32 = 0xD9E1ECFF;
 pub const ROG_ZDJECIA: f32 = 8.0;
 pub const KARTA: Karta =
-    Karta { promien: 14.0, wybrana: (WYBRANE_JASNE, WYBRANE, 4.0), aktywna: (0xB9CFF3, WYBRANE, 6.0) };
+    Karta {
+        promien: 14.0,
+        wybrana: (WYBRANE_JASNE, WYBRANE, 4.0),
+        zaznaczona: (0xA6DCC5, ZAZNACZENIE, 6.0),
+        aktywna: (0xB9CFF3, WYBRANE, 6.0),
+    };
 pub const NARZEDZIA: Narzedzia = Narzedzia {
     minus: (WYBRANE_JASNE, WYBRANE),
     plus: (WYBRANE, 0xFFFFFF),
@@ -115,7 +125,7 @@ pub fn promien_przycisku(_: f32) -> f32 {
 }
 
 pub fn przycisk(wyglad: Wyglad, stan: Stan) -> Skorka {
-    if stan == Stan::Wylaczony {
+    if stan == Stan::Wylaczony && wyglad != Wyglad::NaZaznaczaniu {
         return Skorka::plaska(0xE9ECF1, 0x4E596B, 0xC9D0DB);
     }
     let wcisniety = stan == Stan::Wcisniety;
@@ -123,6 +133,11 @@ pub fn przycisk(wyglad: Wyglad, stan: Stan) -> Skorka {
         Wyglad::Zwykly | Wyglad::Arkusz => Skorka {
             cien: if wcisniety { Vec::new() } else { vec![cien(0x0B122014, 2.0, 3.0)] },
             ..Skorka::plaska(if wcisniety { ARKUSZ_WCISNIETY } else { BIALE }, TEKST, ARKUSZ_OBRYS)
+        },
+        Wyglad::NaZaznaczaniu => match stan {
+            Stan::Zwykly => Skorka::plaska(ZAZNACZENIE, NA_ZAZNACZENIU, 0xA6DCC5),
+            Stan::Wcisniety => Skorka::plaska(ZAZNACZENIE_WCISNIETE, NA_ZAZNACZENIU, 0xA6DCC5),
+            Stan::Wylaczony => Skorka::plaska(ZAZNACZENIE, 0xC4E3D6, 0x4E9A7C),
         },
         Wyglad::Dalej | Wyglad::Glowny => niebieska(wcisniety),
         Wyglad::Grozny => {
@@ -193,7 +208,7 @@ static ZDJECIE_STARTU: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
     Arc::new(gpui::Image::from_bytes(ImageFormat::Webp, plik.to_vec()))
 });
 
-const ZA_DUZO_PAPIEROW: &str = "To już trzy papiery. Żeby zmienić, odznacz jeden z nich";
+const ZA_DUZO_PAPIEROW: &str = "To już cztery papiery. Żeby zmienić, odznacz jeden z nich";
 const KROKI: [&str; 3] = ["Format", "Zdjęcia", "Wysyłka"];
 
 /// Gdzie klient jest i ile jeszcze zostało. Zrobione kroki mają ptaszek.
@@ -239,11 +254,13 @@ fn gora(tytul: &'static str, pod_tytulem: String) -> Div {
         .flex()
         .flex_col()
         .flex_none()
+        // „Wybierz” i „Zaznacz” mają różną szerokość, a przyciski obok nie mogą drgać.
+        .min_w(px(272.0))
         .child(div().text_size(px(34.0)).line_height(px(42.0)).font_weight(WAGA_TYTULU).child(tytul))
         .child(
             div().text_size(px(DROBNE)).line_height(px(26.0)).text_color(rgb(TEKST_DRUGI)).child(pod_tytulem),
         );
-    div().flex().flex_none().items_center().gap(px(32.0)).h(px(GORA)).pl(px(32.0)).pr(px(BRZEG)).child(tytul)
+    div().flex().flex_none().items_center().gap(px(20.0)).h(px(GORA)).pl(px(32.0)).pr(px(BRZEG)).child(tytul)
 }
 
 /// Cienie sąsiednich części ekranu. Leżą nad zawartością pola, a palca nie zatrzymują.
@@ -424,7 +441,7 @@ impl Kiosk {
                     .flex_col()
                     .gap(px(30.0))
                     .child(krok(ikony::PENDRIVE, "Podłącz pendrive, kartę lub dysk"))
-                    .child(krok(ikony::ZDJECIA, "Wybierz format i zaznacz zdjęcia"))
+                    .child(krok(ikony::ZDJECIA, "Wybierz format i zdjęcia"))
                     .child(krok(ikony::PTASZEK, "Odbierz odbitki, podając numer zlecenia")),
             );
         let karta = div()
@@ -547,7 +564,7 @@ impl Kiosk {
             let (odbitki, papiery) = self.podglad_rzeczywisty(window, cx);
             praca.child(odbitki).child(papiery.px(px(24.0)).bg(rgb(BIALE)).border_t_1().border_color(rgba(LINIA)))
         };
-        // Klient dotknął czwartego papieru.
+        // Klient dotknął papieru, na który nie ma już miejsca.
         let za_duzo = self.uwaga && self.formaty.len() == NAJWIECEJ_FORMATOW;
         if !self.zamowienie {
             let wskazowka = match self.formaty.len() {
@@ -586,8 +603,8 @@ impl Kiosk {
             .child(naglowek)
             .children(pozycje)
             .child(spokojnie(match zostalo {
-                NAJWIECEJ_FORMATOW => "Tu pojawi się wybrany papier. Potem zaznaczysz na niego zdjęcia.".to_string(),
-                0 => "To już trzy papiery. Żeby zmienić, usuń jeden z nich.".to_string(),
+                NAJWIECEJ_FORMATOW => "Tu pojawi się wybrany papier. Potem wybierzesz na niego zdjęcia.".to_string(),
+                0 => "To już cztery papiery. Żeby zmienić, usuń jeden z nich.".to_string(),
                 ile => format!("Możesz dodać jeszcze {}.", odmien(ile as u64, "papier", "papiery", "papierów")),
             }));
         let kolumna = div()
@@ -597,7 +614,7 @@ impl Kiosk {
         let wskazowka = match self.formaty.len() {
             0 => (ikony::PALEC, self.wskazowka_formatow()),
             _ if za_duzo => (ikony::INFORMACJA, ZA_DUZO_PAPIEROW),
-            _ => (ikony::PTASZEK, "Gotowe. Naciśnij Dalej, żeby zaznaczyć zdjęcia"),
+            _ => (ikony::PTASZEK, "Gotowe. Naciśnij Dalej, żeby wybrać zdjęcia"),
         };
         self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, kolumna)
     }
@@ -605,7 +622,7 @@ impl Kiosk {
     /// Wybrane papiery. Gdy jest ich kilka, dotknięcie wskazuje, na który idą następne zdjęcia.
     fn papiery_zamowienia(&self, cx: &mut Context<Self>) -> Div {
         let kilka = self.formaty.len() > 1;
-        let naglowek = self.naglowek_zamowienia(if kilka { "Zaznaczasz na" } else { "Zamówienie" }, cx);
+        let naglowek = self.naglowek_zamowienia(if kilka { "Wybierasz na" } else { "Zamówienie" }, cx);
         let pozycje = self.formaty.iter().enumerate().map(|(i, &kanal)| {
             let suma = self.wybor.suma(std::slice::from_ref(self.produkt(kanal)));
             let opis = match suma.sztuki {
@@ -641,7 +658,7 @@ impl Kiosk {
             .pt(px(12.0))
             .child(naglowek)
             .children(pozycje)
-            .children(kilka.then(|| spokojnie("Dotknij innego papieru, żeby zaznaczać na niego.")))
+            .children(kilka.then(|| spokojnie("Dotknij innego papieru, żeby wybierać na niego.")))
     }
 
     fn razem(&self, suma: &Suma) -> Div {
@@ -667,21 +684,23 @@ impl Kiosk {
     pub fn lista_zdjec(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let widoczne = self.klatka(window, cx);
         let suma = self.wybor.suma(&self.wybrane_produkty());
-        let gora = gora("Zaznacz zdjęcia", self.pod_tytulem(2))
+        let zaznaczanie = self.zaznaczenie.is_some();
+        let gora = gora(if zaznaczanie { "Zaznacz zdjęcia" } else { "Wybierz zdjęcia" }, self.pod_tytulem(2))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(14.0))
-                    .child(self.zakladki_kolejnosci(cx))
-                    .children(self.przycisk_filtru(cx)),
+                    .gap(px(12.0))
+                    .child(self.zakladki_przegladania(cx))
+                    .child(self.przycisk_sortowania(cx))
+                    .child(self.przycisk_filtru(cx)),
             )
             .child(div().flex_1())
-            .child(div().text_color(rgb(TEKST_DRUGI)).child("Wielkość zdjęć"))
+            .child(self.przycisk_zaznaczania(cx))
             .child(self.przyciski_wielkosci(64.0, cx))
             .children(self.przycisk_zamowienie(cx));
-        let foldery = (self.sortowanie == Sortowanie::Foldery).then(|| {
+        let foldery = (self.przegladanie == Przegladanie::Foldery).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -695,7 +714,7 @@ impl Kiosk {
                 .child(self.sciezka(cx))
                 .children(self.przycisk_folder_wyzej(cx))
         });
-        let zakres = (self.sortowanie == Sortowanie::Data && self.filtr.ma_zakres()).then(|| {
+        let zakres = self.filtr.ma_zakres().then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -733,17 +752,18 @@ impl Kiosk {
                 .px(px(32.0))
                 .border_t_1()
                 .border_color(rgba(LINIA))
-                .child(div().flex_none().text_color(rgb(TEKST_DRUGI)).child("Zaznaczasz na"))
+                .child(div().flex_none().text_color(rgb(TEKST_DRUGI)).child("Wybierasz na"))
                 .child(self.zakladki_formatow(cx))
         });
         let gora = div()
             .bg(rgb(BIALE))
             .border_b_1()
-            .border_color(rgba(LINIA))
+            .border_color(if zaznaczanie { rgb(ZAZNACZENIE) } else { rgba(LINIA) })
             .child(gora)
             .children(papiery)
             .children(foldery)
-            .children(zakres);
+            .children(zakres)
+            .children(self.pasek_zaznaczania(cx));
         let praca = div()
             .children(self.komunikat().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
             .child(
@@ -755,8 +775,13 @@ impl Kiosk {
                     .flex_col()
                     .overflow_hidden()
                     .child(self.kafelki())
-                    .child(self.pole_zdjec(widoczne.start, cx)),
+                    .child(self.pole_zdjec(widoczne.start, cx))
+                    // Zielona ramka wokół całej listy: dotykanie robi teraz co innego.
+                    .children(zaznaczanie.then(|| {
+                        div().absolute().inset_0().border_8().border_color(rgb(ZAZNACZENIE))
+                    })),
             );
+        let wskazowka = self.wskazowka_zaznaczania().unwrap_or_else(|| self.wskazowka_zdjec(&suma));
         if !self.zamowienie {
             let cena = div()
                 .flex_1()
@@ -776,14 +801,14 @@ impl Kiosk {
                         .child(sztuk(suma.sztuki)),
                 );
             let prawa = div().child(cena).child(self.przycisk_podsumowania(&suma, cx));
-            return self.uklad(gora, praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), prawa);
+            return self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, prawa);
         }
         let kolumna = div()
             .child(kroki(1))
             .child(self.papiery_zamowienia(cx))
             .child(self.razem(&suma))
             .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_podsumowania(&suma, cx).rozciagniety()));
-        self.uklad(gora, praca, self.przycisk_formaty(cx), self.wskazowka_zdjec(&suma), kolumna)
+        self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, kolumna)
     }
 
     /// Jedno zdjęcie na cały ekran. „Gotowe” stoi tam, gdzie na liście „Dalej”.

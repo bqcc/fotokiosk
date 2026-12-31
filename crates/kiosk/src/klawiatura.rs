@@ -2,7 +2,7 @@
 //! klawisz, wie `rdzen::klawiatura`.
 
 use crate::{
-    aplikacja::{Kiosk, Okno},
+    aplikacja::{Kiosk, Okno, SztukiDla},
     czesci::{Przycisk, Wyglad},
     ikony,
     motyw::*,
@@ -44,7 +44,11 @@ impl Kiosk {
 
     pub fn okno_sztuk(&self, cx: &mut Context<Self>) -> Div {
         let sztuki = self.klawiatura.liczba();
-        let zdjecie = self.aktywne().and_then(|id| self.podglady.daj(id)).map(|w| (w.obraz.clone(), w.proporcja()));
+        let zdjecie = self.aktywne().and_then(|id| self.podglad(id)).map(|w| (w.obraz.clone(), w.proporcja()));
+        let czego = match self.sztuki_dla {
+            SztukiDla::Aktywnego => format!("Na papierze {}", self.produkt(self.kanal()).nazwa()),
+            SztukiDla::Zaznaczonych | SztukiDla::InnegoFormatu => "Tyle samo dla każdego zaznaczonego zdjęcia".into(),
+        };
         let pole = div()
             .h(px(112.0))
             .flex()
@@ -78,7 +82,7 @@ impl Kiosk {
                         div()
                             .line_height(px(34.0))
                             .text_color(rgb(NA_ARKUSZU_DRUGI))
-                            .child(format!("Na papierze {}", self.produkt(self.kanal()).nazwa())),
+                            .child(czego),
                     ),
             )
             .child(
@@ -88,8 +92,10 @@ impl Kiosk {
                 })),
             )
             .child(pole);
+        // Nowy format bez ani jednej sztuki nie ma sensu, a z zamówienia jeszcze nie ma czego usunąć.
+        let wylaczone = sztuki.is_none() || sztuki == Some(0) && self.sztuki_dla == SztukiDla::InnegoFormatu;
         let (napis, wyglad) = match sztuki {
-            Some(0) => ("Usuń z zamówienia", Wyglad::Grozny),
+            Some(0) if !wylaczone => ("Usuń z zamówienia", Wyglad::Grozny),
             _ => ("Gotowe", Wyglad::Glowny),
         };
         styl::arkusz()
@@ -114,10 +120,12 @@ impl Kiosk {
                         Przycisk::nowy("sztuki-gotowe", napis, wyglad)
                             .wysokosc(88.0)
                             .rozciagniety()
-                            .wylaczony(sztuki.is_none())
-                            .klik(cx.listener(|k, _, window, cx| {
+                            .wylaczony(wylaczone)
+                            .klik(cx.listener(move |k, _, window, cx| {
                                 debug_assert_eq!(k.okno, Some(Okno::Sztuki));
-                                k.okno_dalej(window, cx);
+                                if !wylaczone {
+                                    k.okno_dalej(window, cx);
+                                }
                             })),
                     ),
             )

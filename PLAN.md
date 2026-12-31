@@ -123,7 +123,7 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | Nr | Ekran | Co się dzieje |
 |---|---|---|
 | 1 | Start | „Podłącz telefon, pendrive lub kartę”. Przyciski: „Wybierz nośnik ręcznie”, „Popraw wysłane zlecenie” |
-| 2 | Format i papier | Od 1 do 3 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
+| 2 | Format i papier | Od 1 do 4 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
 | 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr i pełny kadr z białymi paskami. Później także obracanie ramki i powiększenie |
 | 5 | Przegląd | Tylko wybrane zdjęcia, z podziałem na formaty. Można poprawić i usunąć |
@@ -132,8 +132,9 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 
 - **Cofnięcie i przejście dalej** pokazują okno z pytaniem i krótkim podsumowaniem.
 - **Tryb Łatwy** to przełącznik widoczny zawsze w tym samym miejscu. Zmienia rozmiar przycisków i napisów, ukrywa kadrowanie i szczegóły, pokazuje duży znacznik na całym zdjęciu. Wybór i wcześniejsze kadry zostają.
-- **Kolejność i foldery:** wszystkie zdjęcia wg daty (od najnowszych albo najstarszych, z zakresem od–do, w grupach miesięcznych) albo przeglądanie folderów, a dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
-- **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Nad zdjęciem widać w chmurkach zamówienie w pozostałych formatach, np. „10x15 - 2”.
+- **Kolejność i foldery:** wszystkie zdjęcia albo przeglądanie folderów. W obu widokach sortowanie wg daty, nazwy albo rozmiaru pliku i zakres dat od–do. Wg daty zdjęcia są w grupach miesięcznych. Dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
+- **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Nad zdjęciem widać w chmurkach zamówienie w pozostałych formatach, np. „10x15 - 2”, najwyżej w dwóch liniach.
+- **Zaznaczanie wielu zdjęć** to osobny, zielony tryb. Zaznaczonym zdjęciom razem zmienia się liczbę sztuk, wybór do druku, ułożenie ramki, pełny kadr i format.
 - **Klient nie podaje danych osobowych.** W polu nazwiska program wpisuje „Kiosk” i numer zlecenia. Własny tekst w tym polu przeszedł w zleceniu 655.
 
 ### Lista formatów
@@ -169,6 +170,9 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 | Przytrzymanie ok. 0,35 s na zaznaczonym zdjęciu, potem ruch | uaktywnia je i od razu przesuwa ramkę |
 | Przyciski − i + pod aktywnym zdjęciem | liczba sztuk, zero usuwa zaznaczenie. Stuknięcie w liczbę otwiera klawiaturę z cyframi |
 | „Pełny ekran”, „Obróć”, „Pełny kadr”, „Reset” | duże zdjęcie do dokładnego kadrowania, ramka kadru z poziomu na pion albo odwrotnie (zdjęcie się nie obraca), całe zdjęcie z białymi paskami, ramka znowu na środku i ułożona jak zdjęcie |
+| Trzy kropki pod aktywnym zdjęciem | menu z „Duplikuj”: to samo zdjęcie jeszcze raz, z osobnym kadrem i liczbą sztuk |
+| Tryb zaznaczania: stuknięcie | zaznacza albo odznacza zdjęcie. Wybór do druku i ramka się nie zmieniają |
+| Tryb zaznaczania: przytrzymanie, potem stuknięcie w drugie | zaznacza wszystkie zdjęcia od pierwszego do drugiego. To samo robi „Od – do” |
 | Szczypanie dwoma palcami | wielkość podglądów. To samo robią przyciski |
 
 Aktywne jest zawsze **jedno** zdjęcie, wyraźnie oznaczone. Dzięki temu przy setkach zaznaczonych zdjęć nadal można przewijać palcem z każdego miejsca.
@@ -346,8 +350,11 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Wybór formatu | Przejrzysta lista bez prostokątów. Druga zakładka: podgląd rzeczywisty 1:1, z wyborem papieru |
 | Foldery | Jak w Eksploratorze Windows albo na Macu, ze ścieżką u góry |
 | Narzędzia pod zdjęciem | Tylko pod aktywnym: pełny ekran, obrót ramki, liczba sztuk na środku, pełny kadr, reset. Mogą przykrywać sąsiednie zdjęcia. Po odkliknięciu zostaje sama duża liczba, też na środku. „Obróć” dotyczy ramki, a zdjęcia program nie obraca (31.12.2026) |
-| Inne formaty tego samego zdjęcia | Chmurki nad zdjęciem, np. „9x13 - 1” |
-| Kolejność wg daty | Grupy miesięczne, sortowanie w obie strony, zakres dat w okienku pod „Filtruj” |
+| Liczba formatów w zleceniu | Najwyżej 4 (31.12.2026, wcześniej 3) |
+| Inne formaty tego samego zdjęcia | Chmurki nad zdjęciem, np. „9x13 - 1”, najwyżej w dwóch liniach, dalej „+1”. Skrót „ramka” zamiast „biała ramka”, a przy braku miejsca „13x18BR”. Podczas kadrowania półprzezroczyste (31.12.2026) |
+| Kolejność i filtr | „Sortuj”: wg nazwy, daty albo rozmiaru pliku w MB. „Filtruj”: zakres dat, także w folderach. Wg daty są grupy miesięczne (31.12.2026) |
+| Duplikat zdjęcia | Ten sam format, 1 sztuka, ramka na środku, obok oryginału (31.12.2026) |
+| Zaznaczanie wielu zdjęć | Osobny, wyraźnie pokazany tryb, z zakresem „od – do” i przyciskiem „Zaznacz wszystkie wybrane”. Zmiany dotyczą formatu wybranego w oknie albo wszystkich (31.12.2026) |
 | Klawiatura ekranowa | Własna, w dwóch układach: same cyfry i QWERTY |
 | Cienie | Nagłówek, stopka, kolumna i lekki pod każdym zdjęciem, jeśli nie spowalnia przewijania |
 | Inny nośnik w trakcie zlecenia | Pytanie „Zacząć nowe zlecenie?”, a stare czeka 24 godziny |

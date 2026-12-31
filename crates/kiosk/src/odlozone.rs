@@ -4,7 +4,7 @@
 //! W pliku są nazwy zdjęć, liczby sztuk i kadry, bez samych zdjęć.
 
 use nosniki::{Nosnik, Rodzaj};
-use rdzen::{kadr::Kadr, produkty::Kanal, wybor::Pozycja};
+use rdzen::{kadr::Kadr, produkty::Kanal, wybor::{NAJWIECEJ_KOPII, Pozycja}};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -18,12 +18,14 @@ pub const WAZNE: Duration = Duration::from_secs(24 * 60 * 60);
 const PELNY: &str = "pelny";
 /// Ramka przestawiona: na poziomym zdjęciu stoi pionowo albo odwrotnie.
 const W_POPRZEK: &str = "w-poprzek";
-const NAGLOWEK: &str = "fotokiosk-odlozone 3";
+const NAGLOWEK: &str = "fotokiosk-odlozone 4";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zapisana {
     /// Ścieżka względem nośnika i rozmiar pliku: po tym poznajemy zdjęcie.
     pub plik: (String, u64),
+    /// Która to kopia zdjęcia. Zero: oryginał.
+    pub kopia: u32,
     pub kanal: Kanal,
     pub pozycja: Pozycja,
 }
@@ -52,12 +54,12 @@ pub fn zapisz(folder: &Path, nosnik: &Nosnik, zlecenie: &Odlozone) -> io::Result
     let mut tekst = format!("{NAGLOWEK}\n");
     let formaty: Vec<_> = zlecenie.formaty.iter().map(Kanal::to_string).collect();
     tekst += &format!("{}\n", formaty.join(" "));
-    for Zapisana { plik: (sciezka, rozmiar), kanal, pozycja } in &zlecenie.pozycje {
+    for Zapisana { plik: (sciezka, rozmiar), kopia, kanal, pozycja } in &zlecenie.pozycje {
         let kadr = pozycja.kadr.map_or("-".into(), |k| format!("{} {} {} {}", k.x, k.y, k.szer, k.wys));
         let znak = |jest, znak| if jest { znak } else { "-" };
         let (pelny, uklad) = (znak(pozycja.pelny, PELNY), znak(pozycja.w_poprzek, W_POPRZEK));
         // Tabulator nie może wystąpić w nazwie pliku, więc rozdziela pola bez wątpliwości.
-        tekst += &format!("{sciezka}\t{rozmiar}\t{kanal}\t{}\t{pelny}\t{uklad}\t{kadr}\n", pozycja.sztuki);
+        tekst += &format!("{sciezka}\t{rozmiar}\t{kopia}\t{kanal}\t{}\t{pelny}\t{uklad}\t{kadr}\n", pozycja.sztuki);
     }
     fs::create_dir_all(folder)?;
     // Zamiana gotowego pliku: przerwany zapis nie zniszczy poprzedniego zlecenia.
@@ -106,7 +108,7 @@ fn odczytaj(tekst: &str) -> Option<Odlozone> {
     let formaty = wiersze.next()?.split_whitespace().map(|k| k.parse().ok()).collect::<Option<_>>()?;
     let pozycja = |wiersz: &str| {
         let pola: Vec<_> = wiersz.split('\t').collect();
-        let [sciezka, rozmiar, kanal, sztuki, pelny, uklad, kadr] = pola[..] else { return None };
+        let [sciezka, rozmiar, kopia, kanal, sztuki, pelny, uklad, kadr] = pola[..] else { return None };
         let kadr = match kadr {
             "-" => None,
             liczby => {
@@ -123,6 +125,7 @@ fn odczytaj(tekst: &str) -> Option<Odlozone> {
         }
         Some(Zapisana {
             plik: (sciezka.into(), rozmiar.parse().ok()?),
+            kopia: kopia.parse().ok().filter(|&k| k <= NAJWIECEJ_KOPII)?,
             kanal: kanal.parse().ok()?,
             pozycja: Pozycja { sztuki, kadr, pelny, w_poprzek, poprzedni: None },
         })
@@ -140,17 +143,18 @@ mod testy {
 
     fn zlecenie() -> Odlozone {
         let kadr = Some(Kadr { x: 0.1, y: 0.0, szer: 0.333_333_34, wys: 1.0 });
-        let poz = |nazwa: &str, kanal, sztuki, kadr, pelny, w_poprzek| Zapisana {
+        let poz = |nazwa: &str, kopia, kanal, sztuki, kadr, pelny, w_poprzek| Zapisana {
             plik: (nazwa.into(), 12_345),
+            kopia,
             kanal,
             pozycja: Pozycja { sztuki, kadr, pelny, w_poprzek, poprzedni: None },
         };
         Odlozone {
             formaty: vec![204, 206],
             pozycje: vec![
-                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 204, 3, kadr, false, true),
-                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 206, 1, kadr, true, false),
-                poz("a.png", 204, 999, None, false, false),
+                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 0, 204, 3, kadr, false, true),
+                poz("DCIM\\100 ŻÓŁĆ\\Zdjęcie 1.jpg", 2, 206, 1, kadr, true, false),
+                poz("a.png", 0, 204, 999, None, false, false),
             ],
         }
     }
@@ -185,11 +189,12 @@ mod testy {
 
     #[test]
     fn uszkodzony_plik_jest_odrzucany_w_calosci() {
-        let dobry = format!("{NAGLOWEK}\n204\na.jpg\t5\t204\t1\tpelny\tw-poprzek\t0 0 1 0.5\n");
+        let dobry = format!("{NAGLOWEK}\n204\na.jpg\t5\t1\t204\t3\tpelny\tw-poprzek\t0 0 1 0.5\n");
         assert_eq!(odczytaj(&dobry).unwrap().pozycje.len(), 1);
         for (stare, nowe) in [
             (NAGLOWEK, "cos innego"),
-            ("\t1\t", "\t0\t"),
+            ("\t3\t", "\t0\t"),
+            ("\t1\t", "\t100\t"),
             ("pelny", "moze"),
             ("w-poprzek", "moze"),
             ("0 0 1 0.5", "-"),

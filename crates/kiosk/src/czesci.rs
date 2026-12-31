@@ -126,6 +126,8 @@ pub enum Wyglad {
     Grozny,
     /// Najważniejszy na ekranie bez „Dalej”.
     Glowny,
+    /// Zwykły przycisk na pasku trybu zaznaczania.
+    NaZaznaczaniu,
 }
 
 type Klik = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -147,7 +149,7 @@ pub struct Przycisk {
 
 impl Przycisk {
     pub fn nowy(id: impl Into<SharedString>, napis: impl Into<SharedString>, wyglad: Wyglad) -> Self {
-        let zwykly = matches!(wyglad, Wyglad::Zwykly | Wyglad::Arkusz);
+        let zwykly = matches!(wyglad, Wyglad::Zwykly | Wyglad::Arkusz | Wyglad::NaZaznaczaniu);
         Self {
             id: id.into(),
             napis: napis.into(),
@@ -217,7 +219,7 @@ impl RenderOnce for Przycisk {
         let skorka = styl::przycisk(self.wyglad, stan);
         let pod_palcem = styl::przycisk(self.wyglad, if self.wylaczony { stan } else { Stan::Wcisniety }).tlo;
         let kolor = skorka.kolor;
-        let duzy = !matches!(self.wyglad, Wyglad::Zwykly | Wyglad::Arkusz);
+        let duzy = !matches!(self.wyglad, Wyglad::Zwykly | Wyglad::Arkusz | Wyglad::NaZaznaczaniu);
         let bez_napisu = self.napis.is_empty();
         ubierz(div().id(self.id.clone()), skorka)
             .relative()

@@ -54,9 +54,11 @@ pub struct Narzedzia {
     pub nieczynny: u32,
 }
 
-/// Karta pod zaznaczonym zdjęciem. Pary to tło i obrys.
+/// Karta pod zdjęciem: tło, obrys i jego grubość.
 pub struct Karta {
     pub promien: f32,
     pub wybrana: (u32, u32, f32),
+    /// W trybie zaznaczania.
+    pub zaznaczona: (u32, u32, f32),
     pub aktywna: (u32, u32, f32),
 }

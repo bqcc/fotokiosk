@@ -237,9 +237,11 @@ impl Podglady {
         let Widok { widoczne, zapas, szybko } = widok;
         self.zegar += 1;
         let mut zadania = VecDeque::new();
+        // Zdjęcie i jego kopie mają wspólny podgląd, więc plik czytamy raz.
+        let mut zamowione = HashSet::new();
         for grupa in [widoczne, zapas] {
             let (mut miniatury, mut dokladne) = (Vec::new(), Vec::new());
-            for &(id, potrzebny) in grupa {
+            for &(id, potrzebny) in grupa.iter().filter(|&&(id, _)| zamowione.insert(id)) {
                 let (bok_gotowego, jest) = match self.gotowe.get_mut(&id) {
                     Some(wpis) => {
                         wpis.uzyty = self.zegar;

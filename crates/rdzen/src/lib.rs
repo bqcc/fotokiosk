@@ -2,16 +2,20 @@
 //! układ zdjęć i rozstrzyganie gestów. Nic tu nie zależy od biblioteki ekranów,
 //! więc zmiana GPUI na inną nie rusza tego kodu.
 
+pub mod chmurki;
 pub mod daty;
+pub mod edycja;
 pub mod foldery;
 pub mod gesty;
 pub mod kadr;
 pub mod klawiatura;
+pub mod kolejnosc;
 pub mod naciskanie;
 pub mod produkty;
 pub mod siatka;
 pub mod tasma;
 pub mod wybor;
+pub mod zaznaczenie;
 
 /// Prostokąt w pikselach ekranu.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

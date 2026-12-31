@@ -27,6 +27,8 @@ pub enum Cel {
     Tlo,
     /// `ramka` mówi, za co palec złapałby kadr. `None` dla niezaznaczonego.
     Zdjecie { nr: usize, aktywne: bool, ramka: Option<Uchwyt> },
+    /// Zdjęcie w trybie zaznaczania, bez kadrowania.
+    Zaznaczane(usize),
     /// Przycisk pod aktywnym zdjęciem.
     Przycisk { nr: usize, co: Narzedzie },
     /// Coś, co można tylko stuknąć: folder nad zdjęciami albo odbitka na podglądzie rzeczywistym.
@@ -41,6 +43,8 @@ pub enum Skutek {
     Stukniecie(Cel),
     /// Przytrzymanie zaznaczonego zdjęcia.
     Uaktywnij(usize),
+    /// Przytrzymanie w trybie zaznaczania: od tego zdjęcia zaczyna się zakres.
+    PoczatekZakresu(usize),
     /// Ruch ramki w pikselach od poprzedniego zdarzenia.
     Ramka { nr: usize, uchwyt: Uchwyt, dx: f32, dy: f32 },
     /// Palec na suwaku, wysokość w pikselach okna.
@@ -236,6 +240,13 @@ impl Gesty {
             self.stan = Stan::Ramka { palec, nr, uchwyt, x, y };
             skutki.push(Skutek::Uaktywnij(nr));
         }
+        if let Stan::Nacisk { palec, cel: Cel::Zaznaczane(nr), od, .. } = self.stan
+            && czas - od >= PRZYTRZYMANIE
+        {
+            // Puszczenie nie może już odznaczyć tego zdjęcia.
+            self.stan = Stan::CzekaNaPuszczenie { palec };
+            skutki.push(Skutek::PoczatekZakresu(nr));
+        }
         skutki
     }
 
@@ -244,7 +255,7 @@ impl Gesty {
         self.rozped.is_some()
             || matches!(
                 self.stan,
-                Stan::Nacisk { cel: Cel::Zdjecie { aktywne: false, ramka: Some(_), .. }, .. }
+                Stan::Nacisk { cel: Cel::Zdjecie { aktywne: false, ramka: Some(_), .. } | Cel::Zaznaczane(_), .. }
             )
     }
 
@@ -405,6 +416,23 @@ mod testy {
         assert_eq!(g.tik(0.36), [Skutek::Uaktywnij(3)]);
         assert!(matches!(g.ruch(1, 100.0, 103.0, 0.4)[..], [Skutek::Ramka { dy: 3.0, .. }]));
         assert!(g.puszczenie(1, 100.0, 103.0, 0.5).is_empty());
+    }
+
+    #[test]
+    fn tryb_zaznaczania() {
+        const CEL: Cel = Cel::Zaznaczane(3);
+        let mut g = Gesty::default();
+        g.nacisk(1, 100.0, 100.0, 0.0, CEL, true);
+        assert_eq!(g.puszczenie(1, 105.0, 100.0, 0.1), [Skutek::Stukniecie(CEL)]);
+        // Przytrzymanie zaczyna zakres, a puszczenie nie jest już stuknięciem.
+        g.nacisk(1, 100.0, 100.0, 1.0, CEL, true);
+        assert!(g.trwa() && g.tik(1.2).is_empty());
+        assert_eq!(g.tik(1.36), [Skutek::PoczatekZakresu(3)]);
+        assert!(g.ruch(1, 100.0, 300.0, 1.5).is_empty());
+        assert!(g.puszczenie(1, 100.0, 300.0, 1.6).is_empty() && !g.trwa());
+        // Ruch przewija jak zawsze.
+        g.nacisk(1, 100.0, 100.0, 2.0, CEL, true);
+        assert_eq!(g.ruch(1, 100.0, 60.0, 2.1), [Skutek::Przewin(40.0)]);
     }
 
     #[test]
