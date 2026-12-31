@@ -22,7 +22,7 @@ cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 | `--rozmiar <szer>x<wys>` | okno o podanym wnętrzu w pikselach. `1920x1080` to rozmiar kiosku |
 | `--folder <ścieżka>` | dodaje folder na ekranie startowym |
 | `--dane <folder>` | konto, licznik i zlecenia w innym folderze niż `C:\ProgramData\Fotokiosk` |
-| `--pomiar <plik>` | z `--folder`: sam przewija listę i zapisuje wyniki do pliku |
+| `--pomiar <plik>` | sam przewija listę i zapisuje wyniki do pliku. Czyta folder z `--folder`, a bez niego podłączony telefon |
 
 Wyjście: Alt+F4. Folder do skopiowania na kiosk tworzy `zbuduj.ps1`.
 

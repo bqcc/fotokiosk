@@ -1,5 +1,5 @@
-//! Pomiar szybkości: `--pomiar plik.txt` razem z `--folder`. Sam otwiera folder,
-//! przewija listę i zapisuje wyniki. Ten sam pomiar uruchomimy na kiosku.
+//! Pomiar szybkości: `--pomiar plik.txt`. Sam otwiera folder z `--folder`, a bez niego
+//! pierwszy podłączony telefon, przewija listę i zapisuje wyniki.
 
 use crate::{
     aplikacja::{Ekran, Kiosk},
@@ -18,6 +18,8 @@ const PRZEJAZDY: [(usize, f32); 3] = [(3, 2000.0), (7, 2000.0), (7, 8000.0)];
 const PRZEWIJANIE: f64 = 8.0;
 
 enum Krok {
+    /// Nic jeszcze nie jest otwarte.
+    Czeka,
     Lista,
     PierwszyEkran { od: f64, miniatury: Option<f64> },
     Przewijanie(Przejazd),
@@ -34,11 +36,13 @@ struct Przejazd {
     praca: Vec<f64>,
     puste: usize,
     kafelki: usize,
+    /// Ile razy i ile zdjęć zmieniło miejsce na oczach klienta.
+    przestawienia: (usize, usize),
 }
 
 impl Przejazd {
     fn nowy(nr: usize, czas: f64) -> Self {
-        Self { nr, od: czas, poprzednia: czas, klatki: Vec::new(), praca: Vec::new(), puste: 0, kafelki: 0 }
+        Self { nr, od: czas, poprzednia: czas, klatki: Vec::new(), praca: Vec::new(), puste: 0, kafelki: 0, przestawienia: (0, 0) }
     }
 }
 
@@ -64,11 +68,26 @@ fn rozklad(ms: &mut [f64]) -> String {
 
 impl Pomiar {
     pub fn nowy(plik: PathBuf) -> Self {
-        Self { plik, start: 0.0, poczatek_klatki: 0.0, krok: Krok::Lista, raport: String::new() }
+        Self { plik, start: 0.0, poczatek_klatki: 0.0, krok: Krok::Czeka, raport: String::new() }
     }
 
     pub fn zacznij(&mut self) {
         self.start = teraz();
+        self.krok = Krok::Lista;
+    }
+
+    pub fn czeka(&self) -> bool {
+        matches!(self.krok, Krok::Czeka)
+    }
+
+    /// Lista ułożyła się od nowa i tyle zdjęć widocznych na ekranie zmieniło miejsce.
+    pub fn przestawienie(&mut self, zdjec: usize) {
+        if let Krok::Przewijanie(p) = &mut self.krok
+            && zdjec > 0
+        {
+            p.przestawienia.0 += 1;
+            p.przestawienia.1 += zdjec;
+        }
     }
 
     fn zapisz(&mut self, nazwa: &str, wartosc: impl std::fmt::Display) {
@@ -104,7 +123,7 @@ impl Pomiar {
             return;
         }
         match &mut self.krok {
-            Krok::Lista | Krok::Koniec => {}
+            Krok::Czeka | Krok::Lista | Krok::Koniec => {}
             Krok::PierwszyEkran { od, miniatury } => {
                 let od = *od;
                 let ms = (czas - od) * 1000.0;
@@ -146,6 +165,7 @@ impl Pomiar {
                 let zgubione = p.klatki.iter().filter(|&&ms| ms > 25.0).count();
                 let naraz = p.kafelki / ile;
                 let puste = p.puste as f64 / p.kafelki as f64 * 100.0;
+                let (razy, zdjec) = p.przestawienia;
                 let (klatki, praca) = (rozklad(&mut p.klatki), rozklad(&mut p.praca));
                 self.raport += &format!("\nwielkość {wielkosc}, {predkosc} px/s przez {PRZEWIJANIE} s\n");
                 self.zapisz("  zdjęcia naraz na ekranie, średnio", naraz);
@@ -153,6 +173,9 @@ impl Pomiar {
                 self.zapisz("  klatki dłuższe niż 25 ms", zgubione);
                 self.zapisz("  praca wątku ekranu na klatkę", praca);
                 self.zapisz("  kafelki bez żadnego podglądu", format!("{puste:.2}%"));
+                self.zapisz("  przestawienia widocznych zdjęć", format!("{razy} razy, razem {zdjec} zdjęć"));
+                let poznane = k.proporcje.iter().filter(|&&p| p != 0.0).count();
+                self.zapisz("  poznane kształty zdjęć", format!("{poznane} po {:.0} s od otwarcia", czas - self.start));
                 if let Some(&(wielkosc, _)) = PRZEJAZDY.get(nastepny) {
                     k.ustaw_wielkosc(wielkosc, None);
                     self.krok = Krok::Przewijanie(Przejazd::nowy(nastepny, teraz()));

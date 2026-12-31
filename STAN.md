@@ -77,6 +77,9 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 - Opisy plików idą całymi folderami naraz. Pytanie o każdy plik osobno trwało 7 ms na zdjęcie. Zostało jako droga zapasowa dla urządzeń, które inaczej nie umieją.
 - iPhone zamienia HEIC na JPG dopiero przy odczycie i podaje wtedy zły rozmiar. Takie zdjęcie przed drukiem jest czytane dwa razy i musi wyjść tak samo długie.
 - **Niedoczytanego pliku nie zamykać.** Windows anuluje wtedy odczyt. Na Xiaomi trwa to 330 ms, dłużej niż przeczytanie całego pliku, i najpewniej to zawiesiło telefon 31.12.2026 o 10:38: po piętnastym anulowaniu zamilkł na 5 s, rozłączył się z USB i wrócił po ćwierć sekundy bez dostępu do plików. Kolejne 387 anulowań już tego nie wywołało, więc pewności nie ma. Obecny odczyt niczego nie anuluje: 1766 zdjęć na jednym połączeniu bez błędu i rozłączenia. Początek zdjęcia (miniatura, wymiary) bierze polecenie GetPartialObject w 7 ms. Urządzenie, które go nie zna, oddaje cały plik. iPhone zawsze oddaje cały plik, bo fragment mógłby pochodzić z wersji HEIC.
+- **Układ listy zależy od kształtów zdjęć**, a kształt trzeba przeczytać z początku pliku (10 ms na zdjęcie, 2826 zdjęć w około pół minuty). `zmierz` w `podglady.rs` czyta najpierw to, co widać, i sąsiednie ekrany, potem w dół listy, na końcu resztę. Całe zdjęcia (0,15 s każde) czekają na kształty okolicy i na zwolnienie listy. Bez tej kolejności rzędy przestawiały się na oczach klienta.
+- Postęp (`ladowanie`) to pasek na krawędzi nagłówka i licznik pod tytułem. Nie przesuwa listy i nie ma własnej animacji, bo ta kazałaby rysować ekran bez przerwy.
+- **Tryb PTP** („Przesyłanie zdjęć”) też działa, ale Android pokazuje w nim tylko DCIM i Pictures. Zdjęć z WhatsAppa i Pobranych wtedy nie ma.
 - Pomijane są `Android/data`, `Android/obb`, foldery od kropki i naklejki.
 
 Sprawdzenie dowolnego telefonu, bez wypisywania nazw plików:
@@ -169,6 +172,8 @@ cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\zbuduj.ps1
 ```
+
+Bez `--folder` pomiar odbywa się na podłączonym telefonie. Liczy też, ile razy widoczne zdjęcia zmieniły miejsce: 31.12.2026 na Xiaomi przez PTP przy 2000 px/s i najmniejszych zdjęciach było to 0 (wcześniej 15 razy), a pustych miejsc 0,3–0,8% (wcześniej 64%). Przez MTP, 3531 zdjęć: też 0 przestawień, puste miejsca 2,2%, wszystko załadowane po około 25 s.
 
 Pierwsze polecenie dotyka okna i robi zrzut (pozostałe gesty są w `palec.rs`), drugie mierzy płynność, trzecie uruchamia testy i składa folder `do-kiosku`.
 

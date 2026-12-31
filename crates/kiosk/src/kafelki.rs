@@ -50,7 +50,8 @@ pub const OKLADKA: f32 = 132.0;
 
 enum Zdjecie {
     Jest(Obrazek),
-    Wczytuje,
+    /// `true`: potrwa to dłużej niż mgnienie, więc widać zegar.
+    Wczytuje(bool),
     Uszkodzone,
 }
 
@@ -217,7 +218,7 @@ impl Kiosk {
         let zdjecie = match self.obrazek(id, self.miejsce_obrazu(i), self.gesty.kadrowane() == Some(i)) {
             Some(obrazek) => Zdjecie::Jest(obrazek),
             None if self.uszkodzone(id) => Zdjecie::Uszkodzone,
-            None => Zdjecie::Wczytuje,
+            None => Zdjecie::Wczytuje(self.z_telefonu()),
         };
         let aktywne = self.aktywne() == Some(id);
         Kafelek {
@@ -410,8 +411,12 @@ impl Kafelek {
                 let rog = if self.wybrane.is_some() || zaznaczone { 0.0 } else { styl::ROG_ZDJECIA };
                 obrazek.rysuj(ekran, rog, self.aktywny(), window);
             }
-            Zdjecie::Wczytuje | Zdjecie::Uszkodzone => {
+            Zdjecie::Wczytuje(_) | Zdjecie::Uszkodzone => {
                 kwadrat(pole, styl::ROG_ZDJECIA, PUSTE, window);
+                if let Zdjecie::Wczytuje(true) = self.zdjecie {
+                    let (x, y) = (pole.x + pole.szer / 2.0, pole.y + pole.wys / 2.0);
+                    znak(ikony::ZEGAR, x, y, 48.0, styl::ARKUSZ_OBRYS, window, cx);
+                }
                 if matches!(self.zdjecie, Zdjecie::Uszkodzone) {
                     let srodek = pole.y + pole.wys / 2.0;
                     znak(ikony::ZEPSUTE, pole.x + pole.szer / 2.0, srodek - 34.0, 56.0, TEKST_DRUGI, window, cx);

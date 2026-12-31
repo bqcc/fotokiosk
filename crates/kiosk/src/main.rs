@@ -16,7 +16,7 @@ mod podglady;
 mod pomiar;
 mod styl;
 
-use aplikacja::{Ekran, Kiosk, Wiadomosc};
+use aplikacja::{Kiosk, Wiadomosc};
 use czesci::Dotykane;
 use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use nosniki::Nosnik;
@@ -180,12 +180,10 @@ async fn uruchom(
 
         kiosk.nosniki = u.foldery.into_iter().map(Nosnik::folder).collect();
         if kiosk.pomiar.is_some() {
-            let folder = kiosk.nosniki.first().cloned().ok_or("Pomiar wymaga --folder")?;
-            kiosk.pomiar.as_mut().unwrap().zacznij();
-            kiosk.otworz(folder, window, cx);
-            let pierwszy = kiosk.produkty.iter().find(|p| p.format == "10x15").unwrap_or(&kiosk.produkty[0]);
-            kiosk.formaty = vec![pierwszy.kanal];
-            kiosk.ekran = Ekran::Zdjecia;
+            // Bez folderu pomiar zacznie się na pierwszym podłączonym telefonie.
+            if let Some(folder) = kiosk.nosniki.first().cloned() {
+                kiosk.zacznij_pomiar(folder, window, cx);
+            }
         }
         Ok(())
     })

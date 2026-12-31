@@ -26,7 +26,7 @@ const POCZATEK: &str = "telefon:";
 /// Tyle bez jednego bajtu od telefonu oznacza, że się zawiesił.
 const CISZA: Duration = Duration::from_secs(25);
 /// W tylu bajtach mieści się zwykle nagłówek zdjęcia razem z miniaturą.
-const NAGLOWEK: usize = 128 << 10;
+const NAGLOWEK: usize = 64 << 10;
 const CZEKANIE_NA_POWROT: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 500 });
 
 pub struct Obiekt {

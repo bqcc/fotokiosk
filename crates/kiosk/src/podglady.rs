@@ -9,10 +9,7 @@ use rdzen::wybor::ZdjecieId;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
@@ -65,6 +62,21 @@ struct Kolejka {
     w_toku: HashSet<(u32, ZdjecieId, Poziom)>,
     /// Co jest teraz na ekranie lub tuż obok. Reszty nie ma sensu czytać do końca.
     potrzebne: HashSet<(u32, ZdjecieId)>,
+    /// Zdjęcia z okolicy, których kształtu program nie zna. Zależy od nich układ listy.
+    ksztalty: VecDeque<ZdjecieId>,
+    /// Te już próbowaliśmy zmierzyć.
+    zmierzone: HashSet<ZdjecieId>,
+    /// Numer trwającego mierzenia, zero: żadne.
+    mierzenie: u32,
+}
+
+impl Kolejka {
+    /// Całe zdjęcia czekają na kształty okolicy: jedno z telefonu trwa tyle co piętnaście kształtów.
+    fn nastepne(&mut self) -> Option<Zadanie> {
+        let tylko_miniatury = self.mierzenie != 0 && !self.ksztalty.is_empty();
+        let nr = self.zadania.iter().position(|z| !tylko_miniatury || z.poziom == Poziom::Miniatura)?;
+        self.zadania.remove(nr)
+    }
 }
 
 #[derive(Default)]
@@ -86,6 +98,10 @@ pub struct Widok<'a> {
     pub zapas: &'a [(ZdjecieId, u32)],
     /// Lista jedzie szybko, wystarczą miniatury.
     pub szybko: bool,
+    /// Całe zdjęcia czyta się długo, więc najpierw wszystkie miniatury.
+    pub wolny: bool,
+    /// Widoczne i sąsiednie zdjęcia o nieznanym kształcie, najpilniejsze pierwsze.
+    pub ksztalty: Vec<ZdjecieId>,
 }
 
 pub struct Podglady {
@@ -97,6 +113,7 @@ pub struct Podglady {
     bez_miniatury: HashSet<ZdjecieId>,
     uszkodzone: HashSet<ZdjecieId>,
     nieczytelne: HashSet<ZdjecieId>,
+    mierzenie: u32,
 }
 
 impl Podglady {
@@ -117,6 +134,7 @@ impl Podglady {
             bez_miniatury: HashSet::new(),
             uszkodzone: HashSet::new(),
             nieczytelne: HashSet::new(),
+            mierzenie: 0,
         };
         (puste, odbierz)
     }
@@ -185,58 +203,38 @@ impl Podglady {
     }
 
     /// Czyta w tle proporcje zdjęć, żeby układ był gotowy, zanim klient do nich dojedzie.
-    /// Miniatury zdjęć widocznych na ekranie mają pierwszeństwo. Kończy się, gdy `oddaj`
-    /// zwróci `false`, po `przerwij` albo gdy nośnik zniknie.
+    /// Najpierw okolica tego, co widać (`Widok::ksztalty`), potem dalej w dół listy, na końcu
+    /// to, co zostało nad nią. `oddaj` dostaje nowe proporcje i liczbę zdjęć, które jeszcze
+    /// czekają. Kończy się, gdy `oddaj` zwróci `false`, zacznie się nowe mierzenie albo nośnik
+    /// zniknie.
     pub fn mierz(
-        &self,
+        &mut self,
         zdjecia: Vec<(ZdjecieId, PathBuf)>,
-        przerwij: Arc<AtomicBool>,
-        mut oddaj: impl FnMut(Vec<(ZdjecieId, f32)>) -> bool + Send + 'static,
+        oddaj: impl FnMut(Vec<(ZdjecieId, f32)>, usize) -> bool + Send + 'static,
     ) {
-        const NARAZ: usize = 8;
-        const CO_ILE: Duration = Duration::from_millis(150);
-        let wspolne = self.wspolne.clone();
+        self.mierzenie += 1;
+        let (nr, wspolne) = (self.mierzenie, self.wspolne.clone());
+        {
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            kolejka.mierzenie = nr;
+            kolejka.zmierzone.clear();
+        }
         thread::spawn(move || {
-            let (mut gotowe, mut ostatnio, mut zniknal) = (Vec::new(), Instant::now(), false);
-            for paczka in zdjecia.chunks(NARAZ) {
-                while zablokuj(&wspolne.kolejka).zadania.iter().any(|z| z.poziom == Poziom::Miniatura) {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                if przerwij.load(Ordering::Relaxed) {
-                    return;
-                }
-                {
-                    let _kolej = zablokuj(&wspolne.odczyt);
-                    for (id, sciezka) in paczka {
-                        match nosniki::otworz(sciezka).map_err(Blad::from).and_then(obraz::proporcja) {
-                            Ok(Some(p)) => gotowe.push((*id, p)),
-                            Err(Blad::Odczyt(_)) => zniknal = true,
-                            Ok(None) | Err(Blad::Obraz(_)) => {}
-                        }
-                    }
-                }
-                if zniknal {
-                    break;
-                }
-                // Bez przerwy ten wątek zabierałby blokadę odczytu podglądom.
-                thread::sleep(Duration::from_millis(1));
-                if ostatnio.elapsed() >= CO_ILE {
-                    ostatnio = Instant::now();
-                    if !oddaj(std::mem::take(&mut gotowe)) {
-                        return;
-                    }
-                }
+            zmierz(&wspolne, nr, &zdjecia, oddaj);
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            if kolejka.mierzenie == nr {
+                kolejka.mierzenie = 0;
             }
-            oddaj(gotowe);
+            wspolne.nowe.notify_all();
         });
     }
 
     /// Ustala, co przygotować: najpierw widoczne, potem zapas. Zastępuje całą poprzednią
     /// kolejkę, więc zdjęcia, które już zjechały z ekranu, nie zajmują wątków.
     pub fn zamow(&mut self, widok: Widok, pliki: &[Plik], window: &mut Window, cx: &mut App) {
-        let Widok { widoczne, zapas, szybko } = widok;
+        let Widok { widoczne, zapas, szybko, wolny, ksztalty } = widok;
         self.zegar += 1;
-        let mut zadania = VecDeque::new();
+        let (mut zadania, mut na_koniec) = (VecDeque::new(), Vec::new());
         // Zdjęcie i jego kopie mają wspólny podgląd, więc plik czytamy raz.
         let mut zamowione = HashSet::new();
         for grupa in [widoczne, zapas] {
@@ -272,12 +270,14 @@ impl Podglady {
                 }
             }
             zadania.extend(miniatury);
-            zadania.extend(dokladne);
+            if wolny { na_koniec.extend(dokladne) } else { zadania.extend(dokladne) }
         }
+        zadania.extend(na_koniec);
         {
             let mut kolejka = zablokuj(&self.wspolne.kolejka);
             zadania.retain(|z| !kolejka.w_toku.contains(&(z.sesja, z.id, z.poziom)));
             kolejka.zadania = zadania;
+            kolejka.ksztalty = ksztalty.into_iter().filter(|id| !kolejka.zmierzone.contains(id)).collect();
             kolejka.potrzebne = widoczne.iter().chain(zapas).map(|&(id, _)| (self.sesja, id)).collect();
         }
         self.wspolne.nowe.notify_all();
@@ -308,12 +308,87 @@ impl Podglady {
     }
 }
 
+fn zmierz(
+    wspolne: &Wspolne,
+    nr: u32,
+    zdjecia: &[(ZdjecieId, PathBuf)],
+    mut oddaj: impl FnMut(Vec<(ZdjecieId, f32)>, usize) -> bool,
+) {
+    const NARAZ: usize = 8;
+    const CO_ILE: Duration = Duration::from_millis(150);
+    /// Jeden zły plik się zdarza. Tyle z rzędu to już nośnik, który zniknął.
+    const ZNIKNAL: usize = 20;
+    let miejsca: HashMap<_, _> = zdjecia.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+    let mut zostalo = vec![true; zdjecia.len()];
+    let (mut ile_zostalo, mut dalej, mut bledy) = (zdjecia.len(), 0, 0);
+    let (mut gotowe, mut ostatnio) = (Vec::new(), Instant::now());
+    while ile_zostalo > 0 && bledy < ZNIKNAL {
+        let mut paczka: Vec<usize> = {
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            if kolejka.mierzenie != nr {
+                return;
+            }
+            // Miniatura widocznego zdjęcia też mówi, jaki ma kształt.
+            if kolejka.zadania.iter().any(|z| z.poziom == Poziom::Miniatura) {
+                drop(kolejka);
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let ile = kolejka.ksztalty.len().min(NARAZ);
+            let okolica: Vec<_> = kolejka.ksztalty.drain(..ile).collect();
+            okolica.iter().filter_map(|id| miejsca.get(id).copied()).filter(|&i| zostalo[i]).collect()
+        };
+        let okolica = !paczka.is_empty();
+        if !okolica {
+            paczka = (dalej..zdjecia.len()).chain(0..dalej).filter(|&i| zostalo[i]).take(NARAZ).collect();
+        }
+        dalej = paczka.last().map_or(0, |i| i + 1);
+        {
+            let _kolej = zablokuj(&wspolne.odczyt);
+            for &i in &paczka {
+                let (id, sciezka) = &zdjecia[i];
+                match nosniki::otworz(sciezka).map_err(Blad::from).and_then(obraz::proporcja) {
+                    Ok(p) => {
+                        bledy = 0;
+                        gotowe.extend(p.map(|p| (*id, p)));
+                    }
+                    Err(Blad::Odczyt(_)) => bledy += 1,
+                    Err(Blad::Obraz(_)) => bledy = 0,
+                }
+                zostalo[i] = false;
+            }
+        }
+        ile_zostalo -= paczka.len();
+        let okolica_gotowa = {
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            if kolejka.mierzenie != nr {
+                return;
+            }
+            kolejka.zmierzone.extend(paczka.iter().map(|&i| zdjecia[i].0));
+            okolica && kolejka.ksztalty.is_empty()
+        };
+        if okolica_gotowa {
+            wspolne.nowe.notify_all();
+        }
+        // Bez przerwy ten wątek zabierałby blokadę odczytu podglądom.
+        thread::sleep(Duration::from_millis(1));
+        if okolica_gotowa || ostatnio.elapsed() >= CO_ILE {
+            ostatnio = Instant::now();
+            if !oddaj(std::mem::take(&mut gotowe), ile_zostalo) {
+                return;
+            }
+        }
+    }
+    // Po zniknięciu nośnika nie ma na co czekać. Po jego powrocie zacznie się nowe mierzenie.
+    oddaj(gotowe, 0);
+}
+
 fn pracuj(wspolne: &Wspolne, nadaj: &Sender<Wynik>) {
     loop {
         let zadanie = {
             let mut kolejka = zablokuj(&wspolne.kolejka);
             loop {
-                if let Some(z) = kolejka.zadania.pop_front() {
+                if let Some(z) = kolejka.nastepne() {
                     kolejka.w_toku.insert((z.sesja, z.id, z.poziom));
                     break z;
                 }
@@ -359,5 +434,60 @@ fn gotowy_wpis(p: Podglad, bok: u32) -> Wpis {
         bok,
         bajty,
         uzyty: 0,
+    }
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+
+    /// Mierzy `ile` zdjęć i oddaje numery w kolejności czytania oraz to, ile na końcu zostało.
+    fn kolejno(nazwa: &str, ile: u32, sa: bool, okolica: &[ZdjecieId]) -> (Vec<ZdjecieId>, Vec<usize>) {
+        let folder = std::env::temp_dir().join(format!("fotokiosk-{nazwa}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let zdjecia: Vec<_> = (0..ile).map(|id| (id, folder.join(format!("{id}.png")))).collect();
+        if sa {
+            zdjecia.iter().for_each(|(_, plik)| image::RgbaImage::new(3, 2).save(plik).unwrap());
+        }
+        let wspolne = Wspolne::default();
+        {
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            (kolejka.mierzenie, kolejka.ksztalty) = (1, okolica.iter().copied().collect());
+        }
+        let (mut numery, mut zostalo) = (Vec::new(), Vec::new());
+        zmierz(&wspolne, 1, &zdjecia, |znane, ile| {
+            assert!(znane.iter().all(|z| z.1 == 1.5));
+            numery.extend(znane.iter().map(|z| z.0));
+            zostalo.push(ile);
+            true
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        (numery, zostalo)
+    }
+
+    #[test]
+    fn najpierw_okolica_potem_dalej_w_dol_a_na_koncu_poczatek() {
+        let (numery, zostalo) = kolejno("okolica", 40, true, &[20, 21, 19]);
+        assert_eq!(numery, [20, 21, 19].into_iter().chain(22..40).chain(0..19).collect::<Vec<_>>());
+        // Okolica od razu trafia na ekran, a na końcu nic nie zostaje.
+        assert_eq!((zostalo[0], *zostalo.last().unwrap()), (37, 0));
+    }
+
+    #[test]
+    fn po_zniknieciu_nosnika_nie_czyta_bez_konca() {
+        assert_eq!(kolejno("brak", 500, false, &[]), (vec![], vec![0]));
+    }
+
+    #[test]
+    fn cale_zdjecia_czekaja_na_ksztalty_ale_miniatury_nie() {
+        let zadanie = |id, poziom| Zadanie { sesja: 1, id, sciezka: PathBuf::new(), poziom, bok: 0 };
+        let mut k = Kolejka::default();
+        k.zadania = [zadanie(1, Poziom::Dokladny), zadanie(2, Poziom::Miniatura)].into();
+        (k.mierzenie, k.ksztalty) = (1, [9].into());
+        assert_eq!(k.nastepne().map(|z| z.id), Some(2));
+        assert!(k.nastepne().is_none());
+        // Nikt już nie mierzy, więc nie ma na co czekać.
+        k.mierzenie = 0;
+        assert_eq!(k.nastepne().map(|z| z.id), Some(1));
     }
 }

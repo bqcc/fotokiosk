@@ -54,6 +54,10 @@ const BRZEG_POWIEKSZENIA: f32 = 44.0;
 const SZYBKO: f32 = 2500.0;
 /// Tyle sekund lista podjeżdża do dotkniętego zdjęcia.
 const CZAS_PODJAZDU: f64 = 0.22;
+/// To samo dla telefonu. Całe zdjęcie idzie z niego 0,15 s, a lista na nie nie poczeka.
+const SZYBKO_Z_TELEFONU: f32 = 300.0;
+/// Krótszego ładowania nie pokazujemy, bo tylko by mignęło.
+const POKAZ_LADOWANIE: f64 = 1.0;
 const MYSZ: u32 = u32::MAX;
 /// Tyle układ czeka na proporcje wszystkich zdjęć w okolicy, żeby zmienić się raz, a nie kilka razy.
 const CZEKAJ_NA_PROPORCJE: f64 = 0.4;
@@ -144,7 +148,7 @@ pub enum Wiadomosc {
     Nosniki(nosniki::Zmiana),
     Porcja(u32, Vec<Plik>),
     KoniecListy(u32, std::io::Result<Pominiete>),
-    Proporcje(u32, Vec<(ZdjecieId, f32)>),
+    Proporcje(u32, Vec<(ZdjecieId, f32)>, usize),
     Podglad(Wynik),
     /// Tyle pozycji zlecenia jest już przygotowanych.
     Postep(u32, usize),
@@ -180,7 +184,7 @@ pub struct Kiosk {
     przerwij: Arc<AtomicBool>,
     pub zdjecia: Vec<Plik>,
     /// Szerokość / wysokość każdego zdjęcia. Zero: jeszcze nieznana.
-    proporcje: Vec<f32>,
+    pub proporcje: Vec<f32>,
     /// Dzień zrobienia każdego zdjęcia. Policzony raz, bo filtr i podpisy pytają o niego ciągle.
     dni: Vec<Option<Dzien>>,
     /// Miejsce na ekranie -> numer zdjęcia. Kopie stoją zaraz za oryginałem.
@@ -235,6 +239,9 @@ pub struct Kiosk {
     /// Układ ostatniej narysowanej klatki. Palec trafia w to, co klient widzi.
     pub siatka: Siatka,
     siatka_dla: (f32, f32),
+    /// Tyle zdjęć nie ma jeszcze znanych proporcji i od kiedy je czytamy.
+    do_poznania: usize,
+    mierzy_od: f64,
     /// Od kiedy na układ czekają nowo poznane proporcje.
     nowe_proporcje: Option<f64>,
     /// Miejsce listy w oknie, ustalane przy rysowaniu.
@@ -319,6 +326,8 @@ impl Kiosk {
             trzymane: None,
             siatka: Siatka::default(),
             siatka_dla: (0.0, 0.0),
+            do_poznania: 0,
+            mierzy_od: 0.0,
             nowe_proporcje: None,
             pole_listy: Rc::default(),
             pole_powiekszenia: Rc::default(),
@@ -357,7 +366,8 @@ impl Kiosk {
                 }
                 self.mierz();
             }
-            Wiadomosc::Proporcje(sesja, znane) if sesja == self.sesja => {
+            Wiadomosc::Proporcje(sesja, znane, zostalo) if sesja == self.sesja => {
+                self.do_poznania = zostalo;
                 znane.into_iter().for_each(|(id, p)| self.poznaj_proporcje(id, p));
             }
             Wiadomosc::Podglad(wynik) => {
@@ -380,6 +390,11 @@ impl Kiosk {
     fn nowe_nosniki(&mut self, zmiana: nosniki::Zmiana, window: &mut Window, cx: &mut Context<Self>) {
         let nosniki::Zmiana { nosniki: lista, czekaja, mut wlozony } = zmiana;
         self.czekajace_telefony = czekaja;
+        if self.pomiar.as_ref().is_some_and(|p| p.czeka())
+            && let Some(telefon) = lista.iter().find(|n| n.rodzaj == Rodzaj::Telefon)
+        {
+            self.zacznij_pomiar(telefon.clone(), window, cx);
+        }
         let mut od_nowa = None;
         if let Some(moj) = self.nosnik.clone().filter(|n| n.rodzaj != Rodzaj::Folder) {
             // Ten sam pendrive w innym gnieździe może dostać inną literę.
@@ -426,6 +441,15 @@ impl Kiosk {
         }
     }
 
+    pub fn zacznij_pomiar(&mut self, nosnik: Nosnik, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pomiar) = &mut self.pomiar else { return };
+        pomiar.zacznij();
+        self.otworz(nosnik, window, cx);
+        let pierwszy = self.produkty.iter().find(|p| p.format == "10x15").unwrap_or(&self.produkty[0]);
+        self.formaty = vec![pierwszy.kanal];
+        self.ekran = Ekran::Zdjecia;
+    }
+
     fn przenies(&mut self, skad: &Nosnik, dokad: Nosnik) {
         if skad.sciezka != dokad.sciezka {
             for plik in &mut self.zdjecia {
@@ -465,6 +489,7 @@ impl Kiosk {
         self.proporcje.clear();
         self.dni.clear();
         self.nowe_proporcje = None;
+        self.do_poznania = 0;
         self.kolejnosc.clear();
         self.trzymane = None;
         self.siatka = Siatka::default();
@@ -768,15 +793,22 @@ impl Kiosk {
     // ---- układ listy
 
     /// Najpierw zdjęcia z otwartego folderu, potem cała reszta nośnika.
-    fn mierz(&self) {
+    fn mierz(&mut self) {
         let mut znane: Vec<_> = self.proporcje.iter().map(|&p| p != 0.0).collect();
         let kolejno = self.kolejnosc.iter().map(|&id| oryginal(id)).chain(0..self.zdjecia.len() as ZdjecieId);
         let nieznane = kolejno.filter(|&id| !std::mem::replace(&mut znane[id as usize], true));
-        let nieznane = nieznane.map(|id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
+        let nieznane: Vec<_> = nieznane.map(|id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
+        (self.do_poznania, self.mierzy_od) = (nieznane.len(), teraz());
         let (sesja, kanal) = (self.sesja, self.kanal.clone());
-        self.podglady.mierz(nieznane, self.przerwij.clone(), move |znane| {
-            kanal.send_blocking(Wiadomosc::Proporcje(sesja, znane)).is_ok()
+        self.podglady.mierz(nieznane, move |znane, zostalo| {
+            kanal.send_blocking(Wiadomosc::Proporcje(sesja, znane, zostalo)).is_ok()
         });
+    }
+
+    /// Ile zdjęć ma już swoje miejsce na liście. `None`: wszystkie, nic się już nie przesunie.
+    pub fn ladowanie(&self) -> Option<usize> {
+        let trwa = self.do_poznania > 0 && !self.odlaczony && teraz() - self.mierzy_od > POKAZ_LADOWANIE;
+        trwa.then(|| self.zdjecia.len() - self.do_poznania)
     }
 
     fn poznaj_proporcje(&mut self, id: ZdjecieId, proporcja: f32) {
@@ -831,8 +863,22 @@ impl Kiosk {
         if okno {
             self.uloz();
         } else if zdjecia {
+            let przed = self.pomiar.is_some().then(|| self.na_ekranie(self.siatka.widoczne(self.przewiniecie, wysokosc)));
             self.uloz();
+            if let Some(przed) = przed {
+                let zmienione = przed.iter().filter(|(i, stare)| self.na_ekranie(*i..i + 1)[0].1 != *stare).count();
+                self.pomiar.iter_mut().for_each(|p| p.przestawienie(zmienione));
+            }
         }
+    }
+
+    /// Miejsca zdjęć licząc od góry ekranu, w pełnych pikselach.
+    fn na_ekranie(&self, ktore: std::ops::Range<usize>) -> Vec<(usize, [i32; 4])> {
+        let miejsce = |i| {
+            let p = self.siatka.pole(i);
+            (i, [p.x, p.y - self.przewiniecie, p.szer, p.wys].map(|x| x.round() as i32))
+        };
+        ktore.map(miejsce).collect()
     }
 
     pub fn posortuj(&mut self) {
@@ -1269,7 +1315,8 @@ impl Kiosk {
         let pole = self.pole_na_powiekszenie();
         let obraz = self.miejsce_powiekszenia(id).map_or(pole, |m| m.obraz);
         let bok = (obraz.szer.max(obraz.wys) * window.scale_factor()) as u32;
-        let widok = Widok { widoczne: &[(oryginal(id), bok)], zapas: &[], szybko: false };
+        let widoczne = &[(oryginal(id), bok)];
+        let widok = Widok { widoczne, zapas: &[], szybko: false, wolny: false, ksztalty: Vec::new() };
         self.podglady.zamow(widok, &self.zdjecia, window, cx);
     }
 
@@ -1538,7 +1585,8 @@ impl Kiosk {
 
         let (kiedy, gdzie) = std::mem::replace(&mut self.ostatnia_klatka, (czas, self.przewiniecie));
         let predkosc = (self.przewiniecie - gdzie).abs() / (czas - kiedy).clamp(0.001, 1.0) as f32;
-        let szybko = predkosc > SZYBKO;
+        let wolny = self.z_telefonu();
+        let szybko = predkosc > if wolny { SZYBKO_Z_TELEFONU } else { SZYBKO };
         if szybko || self.gesty.trwa() || self.podjazd.is_some() || self.pomiar.is_some() || self.nowe_proporcje.is_some() {
             window.request_animation_frame();
         }
@@ -1555,6 +1603,8 @@ impl Kiosk {
             };
             (oryginal(id), (obraz.szer.max(obraz.wys) * skala) as u32)
         };
+        let ksztalty = widoczne.clone().chain(dalej.clone()).chain(wczesniej.clone()).map(|i| oryginal(self.kolejnosc[i]));
+        let ksztalty = ksztalty.filter(|&id| self.proporcje[id as usize] == 0.0 && !self.uszkodzone(id)).collect();
         let foldery = &self.zawartosc.foldery[self.kafle.widoczne(self.przewiniecie, wysokosc)];
         let okladki = foldery.iter().map(|f| (f.okladka, (OKLADKA * skala) as u32));
         // Okno „Edytuj” pokazuje także zdjęcia, których nie ma teraz na liście.
@@ -1563,7 +1613,7 @@ impl Kiosk {
         let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).chain(w_oknie).collect();
         let zapas: Vec<_> =
             dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
-        let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko };
+        let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko, wolny, ksztalty };
         self.podglady.zamow(widok, &self.zdjecia, window, cx);
         widoczne
     }

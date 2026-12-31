@@ -270,6 +270,10 @@ impl Kiosk {
         let wszystkie = self.zdjecia.len();
         if !self.lista_gotowa {
             format!("szukam: {wszystkie}")
+        } else if self.ekran == Ekran::Zdjecia
+            && let Some(gotowe) = self.ladowanie()
+        {
+            format!("ładuję: {gotowe} z {wszystkie}")
         } else if self.ekran == Ekran::Zdjecia && self.filtr.ma_zakres() {
             format!("{} z {wszystkie} {}", self.ile_po_filtrze(), if wszystkie == 1 { "zdjęcia" } else { "zdjęć" })
         } else {
@@ -296,6 +300,8 @@ impl Kiosk {
             (ikony::PALEC, "Otwórz folder albo dotknij zdjęcia, które chcesz wydrukować")
         } else if self.kolejnosc.is_empty() {
             (ikony::INFORMACJA, "Zdjęcia pojawią się tutaj")
+        } else if pusto && self.ladowanie().is_some() {
+            (ikony::PALEC, "Możesz już wybierać. Reszta zdjęć jeszcze się ładuje")
         } else if pusto {
             (ikony::PALEC, "Dotknij zdjęcia, które chcesz wydrukować")
         } else if ramka {
@@ -307,7 +313,7 @@ impl Kiosk {
         }
     }
 
-    fn z_telefonu(&self) -> bool {
+    pub fn z_telefonu(&self) -> bool {
         self.nosnik.as_ref().is_some_and(|n| n.rodzaj == Rodzaj::Telefon)
     }
 

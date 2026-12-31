@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, Background, Bounds, ContentMask, Context, Corners, Div, FontWeight, ImageFormat, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
-    point, prelude::*, px, rgb, rgba,
+    point, prelude::*, px, relative, rgb, rgba,
 };
 use rdzen::{
     kadr::Kadrowanie,
@@ -763,7 +763,16 @@ impl Kiosk {
                 .child(div().flex_none().text_color(rgb(TEKST_DRUGI)).child("Wybierasz na"))
                 .child(self.zakladki_formatow(cx))
         });
+        // Leży na krawędzi nagłówka, więc nic nie przesuwa, gdy się pojawia i znika. Rysuje się
+        // tylko wtedy, gdy przychodzą nowe zdjęcia.
+        let ladowanie = self.ladowanie().map(|gotowe| {
+            let czesc = gotowe as f32 / self.zdjecia.len().max(1) as f32;
+            div().absolute().left_0().right_0().bottom_0().h(px(8.0)).bg(rgb(WYBRANE_JASNE)).child(
+                div().h_full().w(relative(czesc)).bg(rgb(WYBRANE)),
+            )
+        });
         let gora = div()
+            .relative()
             .bg(rgb(BIALE))
             .border_b_1()
             .border_color(if zaznaczanie { rgb(ZAZNACZENIE) } else { rgba(LINIA) })
@@ -771,7 +780,8 @@ impl Kiosk {
             .children(papiery)
             .children(foldery)
             .children(zakres)
-            .children(self.pasek_zaznaczania(cx));
+            .children(self.pasek_zaznaczania(cx))
+            .children(ladowanie);
         let praca = div()
             .children(self.komunikat().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
             .child(
