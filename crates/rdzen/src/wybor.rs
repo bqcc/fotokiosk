@@ -190,6 +190,25 @@ impl Wybor {
         self.pozycje.clear();
     }
 
+    /// Zdjęcia i kopie zamówione w jednym formacie, każda kopia za swoim oryginałem.
+    pub fn zdjecia_na(&self, kanal: Kanal) -> Vec<ZdjecieId> {
+        let mut zdjecia: Vec<_> = self.pozycje.keys().filter(|k| k.1 == kanal).map(|k| k.0).collect();
+        zdjecia.sort_by_key(|&id| (oryginal(id), id));
+        zdjecia
+    }
+
+    /// Suma każdego z formatów osobno, policzona za jednym razem.
+    pub fn sumy(&self, formaty: &[Produkt]) -> Vec<Suma> {
+        let mut sumy = vec![Suma::default(); formaty.len()];
+        for (&(_, kanal), p) in &self.pozycje {
+            let Some(nr) = formaty.iter().position(|f| f.kanal == kanal) else { continue };
+            sumy[nr].zdjecia += 1;
+            sumy[nr].sztuki += p.sztuki;
+            sumy[nr].cena.0 += formaty[nr].cena.0 * u64::from(p.sztuki);
+        }
+        sumy
+    }
+
     /// Suma dla wybranych formatów. Pozycje w formacie, z którego klient zrezygnował,
     /// czekają w pamięci, ale nie są liczone.
     pub fn suma(&self, formaty: &[Produkt]) -> Suma {
@@ -251,6 +270,26 @@ mod testy {
         assert!(w.pozycja(9, 204).is_none());
         w.zmien_sztuki(9, 204, -1);
         assert_eq!(w.suma(&formaty).zdjecia, 1);
+    }
+
+    #[test]
+    fn kazdy_format_osobno() {
+        let formaty = [produkt(204, 100), produkt(206, 180), produkt(208, 220)];
+        let mut w = Wybor::default();
+        w.ustaw_sztuki(7, 204, 2);
+        w.ustaw_sztuki(7, 206, 1);
+        w.ustaw_sztuki(3, 206, 1);
+        w.ustaw_sztuki(9, 206, 3);
+        // Format, z którego klient zrezygnował.
+        w.ustaw_sztuki(9, 999, 3);
+        let kopia = w.dodaj_kopie(7, 206).unwrap();
+        assert_eq!(w.zdjecia_na(206), [3, 7, kopia, 9]);
+        assert!(w.zdjecia_na(208).is_empty());
+        let sumy = w.sumy(&formaty);
+        for (suma, format) in sumy.iter().zip(&formaty) {
+            assert_eq!(*suma, w.suma(std::slice::from_ref(format)));
+        }
+        assert_eq!(sumy.iter().map(|s| s.cena.0).sum::<u64>(), w.suma(&formaty).cena.0);
     }
 
     #[test]

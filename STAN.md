@@ -1,6 +1,6 @@
-# Stan prac na 31.12.2026
+# Stan prac na 1.01.2027
 
-**Etap 3** z [PLAN.md](PLAN.md) (część 11), wysyłanie zleceń, jest napisany i przeszedł próby z udawaną maszyną. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już obracanie ramki, pełny kadr i kadrowanie na pełnym ekranie. Dalej etap 4, przegląd wybranych zdjęć.
+**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już obracanie ramki, pełny kadr i kadrowanie na pełnym ekranie. Dalej zdjęcia HEIC z etapu 7 albo próba nowej wersji na kiosku.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -22,10 +22,12 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - „Obróć” przestawia ramkę kadru z poziomu na pion albo odwrotnie, a zdjęcie zostaje, jak było. W pełnym kadrze tak samo obraca się biała kartka. Drugie dotknięcie przywraca poprzednią ramkę.
 - Kadr, ułożenie ramki i pełny kadr są osobne dla każdego formatu. „Reset” przywraca ramkę na środku, ułożoną tak jak zdjęcie.
 - Pytanie o nowe zlecenie po włożeniu innego nośnika. Stare czeka 24 godziny. Nośnik włożony w trakcie wysyłania czeka, aż klient naciśnie „Zakończ”.
-- Wysyłanie: podsumowanie, pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
+- „Dalej” na liście otwiera ekran **„Sprawdź zdjęcia”**: samo zamówienie, z całego nośnika, bez względu na otwarty folder i filtr. Działają na nim te same narzędzia co na liście. U góry są zakładki z liczbą zdjęć: „Wszystkie” i każdy papier osobno. We „Wszystkich” zdjęcia stoją papier pod papierem, a to samo zdjęcie na dwóch papierach jest tam dwa razy, za każdym razem z kadrem dla swojego papieru. Przy jednym papierze zakładek nie ma.
+- Zdjęcie usunięte przy sprawdzaniu znika, a na dole pojawia się „Cofnij usunięcie”. Przywraca po kolei wszystkie usunięte, od ostatniego, z tym samym kadrem i liczbą sztuk. „Wróć do zdjęć” otwiera listę w tym samym miejscu i z tym samym papierem. Wtedy usuniętych nie można już przywrócić.
+- Wysyłanie: podsumowanie (sam rachunek, bez miniatur), pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, przeglądu wybranych (okno podsumowania nie zawsze pokazuje miniatury i będzie zmieniane później), ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -38,6 +40,7 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 - Pliki do druku mają te same wymiary co z modułu C#, a kolory różnią się średnio o 1 na 255. Kompresja JPG jest taka jak w plikach SPC.
 - Pionowy kadr z poziomego zdjęcia i całe zdjęcia z białymi paskami, także na kartce ustawionej w poprzek, mają właściwy wycinek i wymiary odbitki. Udawana maszyna odebrała je bez uwag (31.12.2026).
 - W oknie programu: wysłanie, przerwanie, uszkodzone zdjęcie i wersja próbna bez konta.
+- Droga przez „Sprawdź zdjęcia” (1.01.2027): trzy zdjęcia na dwóch papierach, usunięte, przywrócone i wysłane z okna. Udawana maszyna odebrała zlecenie bez uwag, a kadr ustawiony przed usunięciem jest w pliku do druku.
 
 ### Jak to działa
 
@@ -60,10 +63,11 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 - **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
 - Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
 - Wyjęcia prawdziwego nośnika w trakcie wysyłania.
-- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
+- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
 - Wydruku z białymi paskami i z ramką ustawioną w poprzek zdjęcia na prawdziwej maszynie.
-- Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania i skrótów „13x18BR”.
+- Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania, skrótów „13x18BR” i ekranu „Sprawdź zdjęcia”.
+- Wyjęcia nośnika na ekranie „Sprawdź zdjęcia”. Korzysta z tej samej drogi co lista, ale w oknie tego nie próbowano.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych. Zapisu kopii zdjęć pilnuje test, ale odłożenia zlecenia z kopią i powrotu do niego nie próbowano w oknie programu.
 - Wolnych nośników.
 - **iPhone'a i telefonów innych niż jeden Xiaomi.** Zachowania, których Xiaomi nie pokazał (zawieszenie, inne numery plików po ponownym podłączeniu, rozmiar pliku inny niż na liście), sprawdzają tylko testy na udawanym telefonie. iPhone ustawiony na „Zachowaj oryginały” oddaje HEIC, a tych program jeszcze nie czyta: pokazuje ich liczbę w komunikacie.
@@ -98,7 +102,7 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 
 | Miejsce | Zawartość |
 |---|---|
-| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu` i `lista_zdjec` |
+| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu`, `lista_zdjec` i `sprawdzanie_zamowienia` |
 | `crates/kiosk/src/motyw.rs` | wielkości napisów i wymiary. Test pilnuje kontrastu napisów |
 | `crates/kiosk/src/czesci.rs` | wspólne części: `Przycisk`, zakładki, belki, podpowiedź, ostrzeżenie. Tu też naciśnięcia palcem |
 | `crates/kiosk/src/ekrany.rs` | przyciski z działaniem i podpowiedzi, z których składają się ekrany, ścieżka folderów (`sciezka`), suwak, okna nad ekranem (`nakladka`), pytania i wysyłanie (`okno_pytania`) |
@@ -111,6 +115,7 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 | `crates/kiosk/src/aplikacja.rs` | stan i decyzje. Przy zmianie wyglądu zwykle nie trzeba go ruszać |
 | `crates/rdzen/src/siatka.rs` | położenie zdjęć, panelu narzędzi, rogów i nazw miesięcy. Z tych samych liczb korzysta dotyk |
 | `crates/rdzen/src/wybor.rs` | co jest zamówione: sztuki, kadry i kopie zdjęć. Limit 4 formatów (`NAJWIECEJ_FORMATOW`) |
+| `crates/rdzen/src/sprawdzanie.rs` | zdjęcia usunięte przy sprawdzaniu, do przywrócenia |
 | `crates/rdzen/src/edycja.rs` | zmiany wielu zdjęć naraz, dodanie i zamiana formatu |
 | `crates/rdzen/src/zaznaczenie.rs` | które zdjęcia są zaznaczone i zakres „od – do” |
 | `crates/rdzen/src/kolejnosc.rs` | sortowanie wg daty, nazwy i rozmiaru |
@@ -152,6 +157,7 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 - **GPUI osobno zaokrągla położenie i rozmiar.** Wszystko na zdjęciu przechodzi przez `Prostokat::zaokraglij`, inaczej wracają jednopikselowe linie przy ramce.
 - **Przewijanie musi zostać płynne** na Intel HD 530. Po zmianach na liście zdjęć uruchomić pomiar.
 - **Kopia zdjęcia ma własny numer** (`ZdjecieId`), a plik, datę i podgląd bierze z oryginału: `oryginal(id)` albo `plik(id)`. Indeksowanie `zdjecia` samym numerem kopii wyjdzie poza listę.
+- **Przy sprawdzaniu to samo zdjęcie może stać na liście kilka razy**, raz na każdy papier. Papier miejsca podaje `kanal_miejsca(nr)`, a nie `kanal()`, który zawsze dotyczy zdjęcia z narzędziami. Samo `ZdjecieId` nie wystarcza, żeby znaleźć miejsce na liście.
 - **Prawie równe zdjęcia muszą kończyć się na tej samej wysokości** (`WYROWNANIE` w `siatka.rs`), inaczej różnica 1 piksela przestawia kolejność w rzędzie.
 - **Lista zdjęć i podgląd rzeczywisty** mają własną obsługę gestów (`Gesty`), a cała reszta naciskanie przez `miejsce`. W podglądzie osie są zamienione, bo przesuwa się w poziomie.
 - **Dwa wiersze CSV z tym samym formatem, papierem i ramką to błąd.** Program go zgłasza, bo klient zobaczyłby tylko jeden z nich.

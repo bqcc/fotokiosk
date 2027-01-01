@@ -25,6 +25,7 @@ use rdzen::{
     kolejnosc::{Kolejnosc, Wedlug},
     produkty::{Kanal, Produkt},
     siatka::{self, NIEZNANA_PROPORCJA, Narzedzie, Siatka, WIELKOSC_NA_START, WIELKOSCI},
+    sprawdzanie::Usuniete,
     wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId, kopia, numer_kopii, oryginal, plik},
     zaznaczenie::Zaznaczenie,
 };
@@ -69,6 +70,8 @@ pub enum Ekran {
     Start,
     Format,
     Zdjecia,
+    /// Ta sama lista, ale tylko z tym, co klient zamówił. Stan jest w `sprawdzanie`.
+    Sprawdzanie,
     /// Aktywne zdjęcie na cały ekran, żeby dokładniej ustawić kadr.
     Powiekszenie,
 }
@@ -120,7 +123,7 @@ pub enum SztukiDla {
     InnegoFormatu,
 }
 
-/// Zdjęcia z jednego miesiąca.
+/// Zdjęcia z jednego miesiąca albo na jednym papierze.
 pub struct Grupa {
     /// Miejsce pierwszego z nich na liście.
     od: usize,
@@ -142,6 +145,23 @@ pub struct Miejsce {
     pub obraz: Prostokat,
     /// Odbitka z białymi paskami, gdy zdjęcie ma być na niej całe.
     pub kartka: Option<Prostokat>,
+}
+
+/// Klient ogląda zamówienie, zanim je wyśle.
+pub struct Sprawdzanie {
+    /// Papier, którego odbitki widać. `None`: wszystkie, jeden papier po drugim.
+    pub tylko: Option<Kanal>,
+    pub usuniete: Usuniete,
+    lista: MiejsceNaLiscie,
+}
+
+/// Gdzie była lista zdjęć, gdy klient przeszedł do sprawdzania.
+struct MiejsceNaLiscie {
+    format: usize,
+    przewiniecie: f32,
+    /// Zdjęcie na górze ekranu i jego odległość od krawędzi. `None`: widać było foldery.
+    zdjecie: Option<(ZdjecieId, f32)>,
+    pole: Bounds<Pixels>,
 }
 
 pub enum Wiadomosc {
@@ -189,6 +209,10 @@ pub struct Kiosk {
     dni: Vec<Option<Dzien>>,
     /// Miejsce na ekranie -> numer zdjęcia. Kopie stoją zaraz za oryginałem.
     pub kolejnosc: Vec<ZdjecieId>,
+    /// Papier każdego miejsca na liście. Tylko przy sprawdzaniu, gdzie to samo zdjęcie stoi
+    /// osobno w każdym formacie. Poza nim puste: wszystkie miejsca mają format z `kanal`.
+    papiery: Vec<Kanal>,
+    pub sprawdzanie: Option<Sprawdzanie>,
     pub przegladanie: Przegladanie,
     /// Wszystkie zdjęcia i foldery pamiętają swoją kolejność osobno.
     kolejnosc_wszystkich: Kolejnosc,
@@ -196,7 +220,7 @@ pub struct Kiosk {
     pub filtr: Filtr,
     /// Filtr zmieniany w otwartym oknie.
     pub szkic: Szkic,
-    /// Miesiące, gdy zdjęcia są ułożone wg dat.
+    /// Miesiące, gdy zdjęcia są ułożone wg dat. Przy sprawdzaniu papiery.
     pub grupy: Vec<Grupa>,
     /// Nazwy kolejnych folderów od nośnika do tego, który widać. Bez litery dysku, bo ten sam
     /// pendrive może wrócić pod inną.
@@ -235,7 +259,7 @@ pub struct Kiosk {
     zapas_skali: f32,
     /// Zdjęcie, którego trzyma się zmiana wielkości, i przewinięcie zaraz po niej.
     /// Dzięki temu kilka stopni z rzędu nie gubi zdjęcia po drodze.
-    trzymane: Option<(ZdjecieId, f32)>,
+    trzymane: Option<((ZdjecieId, Kanal), f32)>,
     /// Układ ostatniej narysowanej klatki. Palec trafia w to, co klient widzi.
     pub siatka: Siatka,
     siatka_dla: (f32, f32),
@@ -292,6 +316,8 @@ impl Kiosk {
             proporcje: Vec::new(),
             dni: Vec::new(),
             kolejnosc: Vec::new(),
+            papiery: Vec::new(),
+            sprawdzanie: None,
             przegladanie: Przegladanie::Wszystkie,
             kolejnosc_wszystkich: Kolejnosc::NAJNOWSZE,
             kolejnosc_w_folderze: Kolejnosc::NAZWY,
@@ -353,7 +379,10 @@ impl Kiosk {
                 self.zdjecia.extend(pliki);
                 self.proporcje.resize(self.zdjecia.len(), 0.0);
                 self.dopasuj_przywracane(od);
-                self.posortuj();
+                // Sprawdzane zamówienie nie zależy od tego, co jeszcze jest na nośniku.
+                if self.sprawdzanie.is_none() {
+                    self.posortuj();
+                }
             }
             Wiadomosc::KoniecListy(sesja, wynik) if sesja == self.sesja => {
                 self.lista_gotowa = true;
@@ -491,6 +520,8 @@ impl Kiosk {
         self.nowe_proporcje = None;
         self.do_poznania = 0;
         self.kolejnosc.clear();
+        self.papiery.clear();
+        self.sprawdzanie = None;
         self.trzymane = None;
         self.siatka = Siatka::default();
         self.czeka = None;
@@ -882,6 +913,19 @@ impl Kiosk {
     }
 
     pub fn posortuj(&mut self) {
+        self.papiery.clear();
+        if let Some(tylko) = self.sprawdzanie.as_ref().map(|s| s.tylko) {
+            self.ustaw_odbitki(tylko);
+        } else {
+            self.ustaw_zdjecia();
+        }
+        // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
+        self.gesty = Gesty::default();
+        self.uloz();
+    }
+
+    /// Lista do wybierania: cały nośnik albo otwarty folder.
+    fn ustaw_zdjecia(&mut self) {
         let z = &self.zdjecia;
         let filtr = self.filtr;
         let widac = |id: ZdjecieId| filtr.przepuszcza(self.dni[plik(id)]);
@@ -922,9 +966,32 @@ impl Kiosk {
                 od += grupa.len();
             }
         }
-        // Miejsca na liście znaczą już co innego, więc rozpoczęty gest przepada.
-        self.gesty = Gesty::default();
-        self.uloz();
+    }
+
+    /// Lista do sprawdzania: każda zamówiona odbitka osobno, papier po papierze, w środku w tej
+    /// samej kolejności co na liście zdjęć.
+    fn ustaw_odbitki(&mut self, tylko: Option<Kanal>) {
+        self.zawartosc = Zawartosc::default();
+        self.kolejnosc.clear();
+        self.grupy.clear();
+        let kolejnosc = self.kolejnosc_zdjec();
+        let widac: Vec<_> = self.formaty.iter().copied().filter(|&k| tylko.is_none_or(|t| t == k)).collect();
+        for &kanal in &widac {
+            let mut zdjecia = self.wybor.zdjecia_na(kanal);
+            if zdjecia.is_empty() {
+                continue;
+            }
+            kolejnosc.uloz(&mut zdjecia, |id| {
+                let p = &self.zdjecia[plik(id)];
+                (&p.sciezka, p.zmieniony, p.rozmiar)
+            });
+            if widac.len() > 1 {
+                let nazwa = self.produkt(kanal).nazwa().into();
+                self.grupy.push(Grupa { od: self.kolejnosc.len(), nazwa, zdjecia: zdjec(zdjecia.len()).into() });
+            }
+            self.papiery.resize(self.papiery.len() + zdjecia.len(), kanal);
+            self.kolejnosc.extend(zdjecia);
+        }
     }
 
     /// Czy zdjęcie jest zamówione w którymś z wybranych formatów.
@@ -956,6 +1023,72 @@ impl Kiosk {
                 Przegladanie::Foldery => self.kolejnosc_w_folderze = nowa,
             }
             self.pokaz_od(0.0);
+        }
+        cx.notify();
+    }
+
+    // ---- sprawdzanie zamówienia
+
+    /// Lista, z której klient otworzył zdjęcie na pełnym ekranie.
+    pub fn ekran_listy(&self) -> Ekran {
+        if self.sprawdzanie.is_some() { Ekran::Sprawdzanie } else { Ekran::Zdjecia }
+    }
+
+    pub fn zacznij_sprawdzanie(&mut self, cx: &mut Context<Self>) {
+        let gora = self.przewiniecie;
+        let pierwsze = self.siatka.widoczne(gora, self.wysokosc_listy()).next();
+        let zdjecie = pierwsze.filter(|_| gora >= self.kafle.wysokosc());
+        let lista = MiejsceNaLiscie {
+            format: self.format,
+            przewiniecie: gora,
+            zdjecie: zdjecie.map(|nr| (self.kolejnosc[nr], self.siatka.pole(nr).y - gora)),
+            pole: self.pole_listy.get(),
+        };
+        self.sprawdzanie = Some(Sprawdzanie { tylko: None, usuniete: Usuniete::default(), lista });
+        self.zaznaczenie = None;
+        self.podjazd = None;
+        self.przejdz(Ekran::Sprawdzanie, cx);
+        self.pokaz_od(0.0);
+    }
+
+    /// Z powrotem na listę, w to samo miejsce i na ten sam papier.
+    pub fn wroc_do_zdjec(&mut self, cx: &mut Context<Self>) {
+        let Some(Sprawdzanie { lista, .. }) = self.sprawdzanie.take() else { return };
+        self.format = lista.format;
+        self.podjazd = None;
+        self.pole_listy.set(lista.pole);
+        self.przejdz(Ekran::Zdjecia, cx);
+        self.pokaz_od(lista.przewiniecie);
+        if let Some((id, gora)) = lista.zdjecie {
+            // Przybyło albo ubyło kopii, więc to samo zdjęcie może teraz leżeć gdzie indziej.
+            let miejsce = |id| self.kolejnosc.iter().position(|&k| k == id);
+            if let Some(nr) = miejsce(id).or_else(|| miejsce(oryginal(id))) {
+                let najdalej = self.siatka.najdalej(self.wysokosc_listy());
+                self.przewiniecie = (self.siatka.pole(nr).y - gora).clamp(0.0, najdalej);
+            }
+        }
+    }
+
+    pub fn sprawdzaj_tylko(&mut self, tylko: Option<Kanal>, cx: &mut Context<Self>) {
+        if let Some(s) = self.sprawdzanie.as_mut().filter(|s| s.tylko != tylko) {
+            s.tylko = tylko;
+            self.pokaz_od(0.0);
+            cx.notify();
+        }
+    }
+
+    /// Ostatnie usunięte zdjęcie wraca z tym samym kadrem i liczbą sztuk.
+    pub fn cofnij_usuniecie(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.sprawdzanie else { return };
+        if let Some((id, kanal)) = s.usuniete.cofnij(&mut self.wybor) {
+            // Klient mógł tymczasem przejść na inny papier, a ma zobaczyć, co wróciło.
+            s.tylko = s.tylko.map(|_| kanal);
+            self.posortuj();
+            self.format = self.formaty.iter().position(|&k| k == kanal).unwrap_or(self.format);
+            self.aktywne = Some(id);
+            if let Some(nr) = self.nr_aktywnego() {
+                self.podjedz_do(nr);
+            }
         }
         cx.notify();
     }
@@ -1081,6 +1214,11 @@ impl Kiosk {
         self.formaty[self.format]
     }
 
+    /// Papier, którego dotyczy to miejsce na liście.
+    pub fn kanal_miejsca(&self, nr: usize) -> Kanal {
+        self.papiery.get(nr).copied().unwrap_or_else(|| self.kanal())
+    }
+
     /// Zamówienie zdjęcia w formacie, na który klient teraz zaznacza.
     pub fn pozycja(&self, id: ZdjecieId) -> Option<&Pozycja> {
         self.wybor.pozycja(id, self.kanal())
@@ -1088,13 +1226,13 @@ impl Kiosk {
 
     /// Kadr do pokazania i informacja, czy ustawił go klient. `None`, dopóki nie ma podglądu,
     /// i przy pełnym kadrze, w którym nic nie odpada.
-    pub fn kadr(&self, id: ZdjecieId) -> Option<(Kadr, bool)> {
-        let pozycja = self.pozycja(id).filter(|p| !p.pelny)?;
+    pub fn kadr(&self, id: ZdjecieId, kanal: Kanal) -> Option<(Kadr, bool)> {
+        let pozycja = self.wybor.pozycja(id, kanal).filter(|p| !p.pelny)?;
         if let Some(kadr) = pozycja.kadr {
             return Some((kadr, true));
         }
         let zdjecie = self.proporcja(id)?;
-        Some((Kadr::domyslny(zdjecie, pozycja.odbitka(self.produkt(self.kanal()), zdjecie)), false))
+        Some((Kadr::domyslny(zdjecie, pozycja.odbitka(self.produkt(kanal), zdjecie)), false))
     }
 
     pub fn podglad(&self, id: ZdjecieId) -> Option<&Wpis> {
@@ -1116,12 +1254,12 @@ impl Kiosk {
     }
 
     /// Wpisuje zdjęcie w podane pole. `None`, dopóki nie ma podglądu.
-    pub fn miejsce_w_polu(&self, id: ZdjecieId, pole: Prostokat) -> Option<Miejsce> {
+    pub fn miejsce_w_polu(&self, id: ZdjecieId, kanal: Kanal, pole: Prostokat) -> Option<Miejsce> {
         let proporcja = self.proporcja(id)?;
-        let Some(pozycja) = self.pozycja(id).filter(|p| p.pelny) else {
+        let Some(pozycja) = self.wybor.pozycja(id, kanal).filter(|p| p.pelny) else {
             return Some(Miejsce { obraz: siatka::obraz_w_polu(pole, proporcja), kartka: None });
         };
-        let kartka = siatka::obraz_w_polu(pole, pozycja.odbitka(self.produkt(self.kanal()), proporcja));
+        let kartka = siatka::obraz_w_polu(pole, pozycja.odbitka(self.produkt(kanal), proporcja));
         Some(Miejsce { obraz: kartka.wpisz(proporcja), kartka: Some(kartka) })
     }
 
@@ -1135,11 +1273,19 @@ impl Kiosk {
     /// Miejsce aktywnego zdjęcia na liście.
     pub fn nr_aktywnego(&self) -> Option<usize> {
         let id = self.aktywne()?;
-        self.kolejnosc.iter().position(|&k| k == id)
+        (0..self.kolejnosc.len()).find(|&nr| self.kolejnosc[nr] == id && self.kanal_miejsca(nr) == self.kanal())
+    }
+
+    /// Narzędzia pojawiają się pod zdjęciem `nr` i dotyczą jego papieru.
+    fn uaktywnij(&mut self, nr: usize) {
+        let kanal = self.kanal_miejsca(nr);
+        self.format = self.formaty.iter().position(|&k| k == kanal).unwrap_or(self.format);
+        self.aktywne = Some(self.kolejnosc[nr]);
     }
 
     fn uzyj_narzedzia(&mut self, id: ZdjecieId, co: Narzedzie) {
         let kanal = self.kanal();
+        let przed = self.pozycja(id).copied();
         match co {
             Narzedzie::Mniej => self.wybor.zmien_sztuki(id, kanal, -1),
             Narzedzie::Wiecej => self.wybor.zmien_sztuki(id, kanal, 1),
@@ -1162,13 +1308,20 @@ impl Kiosk {
             Narzedzie::Reset => self.wybor.zresetuj_kadr(id, kanal),
             Narzedzie::Opcje => self.okno = Some(Okno::Opcje),
         }
-        self.po_zmianie_sztuk(id);
+        self.po_zmianie_sztuk(id, przed);
     }
 
     /// Ostatnia sztuka mogła właśnie zniknąć, a razem z nią kopia zdjęcia.
-    fn po_zmianie_sztuk(&mut self, id: ZdjecieId) {
-        self.aktywne = self.pozycja(id).is_some().then_some(id);
-        if numer_kopii(id) > 0 && !self.zamowione(id) {
+    fn po_zmianie_sztuk(&mut self, id: ZdjecieId, przed: Option<Pozycja>) {
+        let (jest, kanal) = (self.pozycja(id).is_some(), self.kanal());
+        self.aktywne = jest.then_some(id);
+        if let Some(s) = &mut self.sprawdzanie {
+            // Tu widać tylko zamówione, więc zdjęcie znika i czeka na „Cofnij”.
+            if let Some(przed) = przed.filter(|_| !jest) {
+                s.usuniete.dodaj(id, kanal, przed);
+                self.posortuj();
+            }
+        } else if numer_kopii(id) > 0 && !self.zamowione(id) {
             self.posortuj();
         }
     }
@@ -1223,8 +1376,9 @@ impl Kiosk {
         match self.sztuki_dla {
             SztukiDla::Aktywnego => {
                 if let Some(id) = self.aktywne() {
+                    let przed = self.pozycja(id).copied();
                     self.wybor.ustaw_sztuki(id, self.kanal(), sztuki);
-                    self.po_zmianie_sztuk(id);
+                    self.po_zmianie_sztuk(id, przed);
                 }
             }
             SztukiDla::Zaznaczonych => self.zmien_zaznaczone(Zmiana::Sztuki(sztuki)),
@@ -1267,7 +1421,7 @@ impl Kiosk {
     }
 
     fn przesun_ramke(&mut self, id: ZdjecieId, miejsce: Option<Miejsce>, uchwyt: Uchwyt, dx: f32, dy: f32) {
-        if let Some((Miejsce { obraz, .. }, (kadr, _))) = miejsce.zip(self.kadr(id)) {
+        if let Some((Miejsce { obraz, .. }, (kadr, _))) = miejsce.zip(self.kadr(id, self.kanal())) {
             let nowy = kadr.przeciagnij(uchwyt, dx / obraz.szer, dy / obraz.wys);
             // Ramka przy krawędzi mogła ani drgnąć. Wtedy nadal wysyłamy całe zdjęcie.
             if nowy != kadr {
@@ -1286,12 +1440,12 @@ impl Kiosk {
     }
 
     pub fn miejsce_powiekszenia(&self, id: ZdjecieId) -> Option<Miejsce> {
-        self.miejsce_w_polu(id, self.pole_na_powiekszenie())
+        self.miejsce_w_polu(id, self.kanal(), self.pole_na_powiekszenie())
     }
 
     fn cel_powiekszenia(&self, x: f32, y: f32) -> Cel {
         let ramka = self.aktywne().and_then(|id| {
-            let (miejsce, (kadr, _)) = self.miejsce_powiekszenia(id).zip(self.kadr(id))?;
+            let (miejsce, (kadr, _)) = self.miejsce_powiekszenia(id).zip(self.kadr(id, self.kanal()))?;
             siatka::uchwyt(miejsce.obraz, kadr, x, y)
         });
         // Na tym ekranie jest jedno zdjęcie, więc jego numer na liście nic nie znaczy.
@@ -1332,7 +1486,7 @@ impl Kiosk {
 
     /// Miejsce zdjęcia we współrzędnych całej listy.
     pub fn miejsce_obrazu(&self, i: usize) -> Option<Miejsce> {
-        self.miejsce_w_polu(self.kolejnosc[i], self.siatka.pole(i))
+        self.miejsce_w_polu(self.kolejnosc[i], self.kanal_miejsca(i), self.siatka.pole(i))
     }
 
     fn cel(&self, x: f32, y: f32) -> Cel {
@@ -1350,10 +1504,10 @@ impl Kiosk {
         if self.zaznaczenie.is_some() {
             return Cel::Zaznaczane(nr);
         }
-        let id = self.kolejnosc[nr];
-        let ramka = self.miejsce_obrazu(nr).zip(self.kadr(id));
+        let (id, kanal) = (self.kolejnosc[nr], self.kanal_miejsca(nr));
+        let ramka = self.miejsce_obrazu(nr).zip(self.kadr(id, kanal));
         let ramka = ramka.and_then(|(miejsce, (kadr, _))| siatka::uchwyt(miejsce.obraz, kadr, x, y));
-        Cel::Zdjecie { nr, aktywne: self.aktywne() == Some(id), ramka }
+        Cel::Zdjecie { nr, aktywne: self.aktywne() == Some(id) && kanal == self.kanal(), ramka }
     }
 
     /// Narzędzia i rogi ramki leżą na sąsiednich zdjęciach, więc aktywne sprawdzamy, zanim
@@ -1363,7 +1517,7 @@ impl Kiosk {
         if let Some(co) = self.siatka.panel(nr, self.przewiniecie, self.wysokosc_listy()).traf(x, y) {
             return Some(Cel::Przycisk { nr, co });
         }
-        let (miejsce, (kadr, _)) = self.miejsce_obrazu(nr).zip(self.kadr(self.kolejnosc[nr]))?;
+        let (miejsce, (kadr, _)) = self.miejsce_obrazu(nr).zip(self.kadr(self.kolejnosc[nr], self.kanal()))?;
         let ramka = siatka::rog(miejsce.obraz, kadr, x, y)?;
         Some(Cel::Zdjecie { nr, aktywne: true, ramka: Some(ramka) })
     }
@@ -1372,7 +1526,7 @@ impl Kiosk {
     /// albo odbitki 1:1.
     fn pole_gestow(&self) -> Option<Bounds<Pixels>> {
         match self.ekran {
-            Ekran::Zdjecia => Some(self.pole_listy.get()),
+            Ekran::Zdjecia | Ekran::Sprawdzanie => Some(self.pole_listy.get()),
             Ekran::Powiekszenie => Some(self.pole_powiekszenia.get()),
             Ekran::Format if self.widok_formatow == WidokFormatow::Rzeczywisty => Some(self.odbitki.pole.get()),
             Ekran::Format | Ekran::Start => None,
@@ -1401,7 +1555,7 @@ impl Kiosk {
         let cel = (p.faza == Faza::Nacisk).then(|| match self.ekran {
             Ekran::Format => self.odbitki.cel(x, y),
             Ekran::Powiekszenie => self.cel_powiekszenia(x, y),
-            Ekran::Zdjecia | Ekran::Start => self.cel(x, y),
+            Ekran::Zdjecia | Ekran::Sprawdzanie | Ekran::Start => self.cel(x, y),
         });
         let (x, y) = if poziomo { (y, x) } else { (x, y) };
         let skutki = match p.faza {
@@ -1421,7 +1575,7 @@ impl Kiosk {
         match self.ekran {
             Ekran::Format => self.gest_na_odbitkach(skutki),
             Ekran::Powiekszenie => self.gest_na_powiekszeniu(skutki),
-            Ekran::Zdjecia | Ekran::Start => self.zastosuj(skutki),
+            Ekran::Zdjecia | Ekran::Sprawdzanie | Ekran::Start => self.zastosuj(skutki),
         }
         cx.notify();
         true
@@ -1444,7 +1598,7 @@ impl Kiosk {
         self.gesty.zatrzymaj_rozped();
         match self.ekran {
             Ekran::Format => _ = self.odbitki.przewin(-dy),
-            Ekran::Zdjecia => self.przewin(-dy),
+            Ekran::Zdjecia | Ekran::Sprawdzanie => self.przewin(-dy),
             Ekran::Powiekszenie | Ekran::Start => {}
         }
         cx.notify();
@@ -1463,7 +1617,7 @@ impl Kiosk {
         for s in skutki {
             match s {
                 Skutek::Przewin(o) => self.przewin(o),
-                Skutek::Uaktywnij(nr) => self.aktywne = Some(self.kolejnosc[nr]),
+                Skutek::Uaktywnij(nr) => self.uaktywnij(nr),
                 Skutek::PoczatekZakresu(nr) => self.zaznacz(nr, true),
                 Skutek::Stukniecie(cel) => self.stukniecie(cel),
                 Skutek::Ramka { nr, uchwyt, dx, dy } => {
@@ -1499,10 +1653,11 @@ impl Kiosk {
                 if self.uszkodzone(id) {
                     return;
                 }
-                if self.pozycja(id).is_none() {
-                    self.wybor.zmien_sztuki(id, self.kanal(), 1);
+                let kanal = self.kanal_miejsca(nr);
+                if self.wybor.pozycja(id, kanal).is_none() {
+                    self.wybor.zmien_sztuki(id, kanal, 1);
                 }
-                self.aktywne = Some(id);
+                self.uaktywnij(nr);
                 self.podjedz_do(nr);
             }
             Cel::Zaznaczane(nr) => self.zaznacz(nr, false),
@@ -1543,12 +1698,13 @@ impl Kiosk {
         let widac = |i: &usize| self.siatka.widac(*i, self.przewiniecie, wysokosc);
         let widoczne = self.siatka.widoczne(self.przewiniecie, wysokosc).filter(widac);
         let gora = |i: usize| self.siatka.pole(i).y - self.przewiniecie;
-        let miejsce = |id| widoczne.clone().find(|&i| self.kolejnosc[i] == id);
+        let odbitka = |i: usize| (self.kolejnosc[i], self.kanal_miejsca(i));
+        let miejsce = |szukana| widoczne.clone().find(|&i| odbitka(i) == szukana);
         let trzymane = self.trzymane.filter(|&(_, przew)| przew == self.przewiniecie);
         let zostaje = trzymane
-            .and_then(|(id, _)| miejsce(id))
+            .and_then(|(szukana, _)| miejsce(szukana))
             .or_else(|| palce.and_then(|(x, y)| self.siatka.traf(x, y + self.przewiniecie)))
-            .or_else(|| self.aktywne().and_then(miejsce))
+            .or_else(|| self.aktywne().and_then(|id| miejsce((id, self.kanal()))))
             .or_else(|| widoczne.clone().find(|&i| gora(i) >= 0.0))
             .or_else(|| widoczne.clone().next())
             .map(|i| (i, gora(i)));
@@ -1563,7 +1719,7 @@ impl Kiosk {
         if let Some((i, gora)) = zostaje {
             let cel = self.siatka.przewiniecie_z_calym(i, gora, wysokosc);
             self.przewiniecie = cel.clamp(0.0, self.siatka.najdalej(wysokosc));
-            self.trzymane = Some((self.kolejnosc[i], self.przewiniecie));
+            self.trzymane = Some(((self.kolejnosc[i], self.kanal_miejsca(i)), self.przewiniecie));
         }
         self.gesty.zatrzymaj_rozped();
     }

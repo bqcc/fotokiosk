@@ -3,7 +3,7 @@
 
 use super::{Karta, Narzedzia, Skorka, Stan, cien, cien_wewnatrz, przejscie};
 use crate::{
-    aplikacja::{Ekran, Kiosk, Przegladanie},
+    aplikacja::{Kiosk, Przegladanie},
     czesci::*,
     ekrany::{NOSNIKI, ikona_nosnika, opis_nosnika, sztuk},
     formaty::{WYSOKOSC_ODBITEK, WidokFormatow},
@@ -296,13 +296,14 @@ fn spokojnie(napis: impl Into<SharedString>) -> Div {
 impl Kiosk {
     /// Nagłówek, pole pracy ze stopką i zamówienie: `prawa` to kolumna z boku albo, gdy klient
     /// ją schował, prawy koniec stopki. „Dalej” i miejsce Trybu Łatwego w obu układach stoją
-    /// tak samo.
+    /// tak samo. `obok`: przycisk, którego dotyczy podpowiedź.
     fn uklad(
         &self,
         gora: Div,
         praca: Div,
         wroc: Przycisk,
         (znak, wskazowka): (&'static str, impl Into<SharedString>),
+        obok: Option<Przycisk>,
         prawa: Div,
     ) -> AnyElement {
         let stopka = div()
@@ -317,6 +318,7 @@ impl Kiosk {
             .border_color(rgba(LINIA))
             .child(wroc)
             .child(podpowiedz(znak, wskazowka, self.uwaga).flex_1())
+            .children(obok)
             .child(div().flex_none().w(px(MIEJSCE_TRYBU_LATWEGO)));
         let praca = praca.relative().flex_1().min_h_0().flex().flex_col().child(cien_sasiadow(true, true, false));
         let praca = div().flex_1().min_h_0().flex().flex_col().child(gora.flex_none()).child(praca);
@@ -581,7 +583,7 @@ impl Kiosk {
                 _ => (ikony::PTASZEK, self.nazwy_wybranych().join("  +  ")),
             };
             let dalej = div().child(self.przycisk_do_zdjec(cx).rozciagniety());
-            return self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, dalej);
+            return self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, None, dalej);
         }
         let zostalo = NAJWIECEJ_FORMATOW - self.formaty.len();
         let naglowek = self.naglowek_zamowienia("Zamówienie", cx);
@@ -624,7 +626,7 @@ impl Kiosk {
             _ if za_duzo => (ikony::INFORMACJA, ZA_DUZO_PAPIEROW),
             _ => (ikony::PTASZEK, "Gotowe. Naciśnij Dalej, żeby wybrać zdjęcia"),
         };
-        self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, kolumna)
+        self.uklad(gora, praca, self.przycisk_zakoncz(cx), wskazowka, None, kolumna)
     }
 
     /// Wybrane papiery. Gdy jest ich kilka, dotknięcie wskazuje, na który idą następne zdjęcia.
@@ -669,8 +671,7 @@ impl Kiosk {
             .children(kilka.then(|| spokojnie("Dotknij innego papieru, żeby wybierać na niego.")))
     }
 
-    fn razem(&self, suma: &Suma) -> Div {
-        let opis = if suma.sztuki == 0 { "Nie wybrano jeszcze zdjęć".to_string() } else { Self::opis_sumy(suma) };
+    fn razem(&self, suma: &Suma, opis: String) -> Div {
         div()
             .flex_none()
             .mx(px(BRZEG))
@@ -801,32 +802,92 @@ impl Kiosk {
             );
         let wskazowka = self.wskazowka_zaznaczania().unwrap_or_else(|| self.wskazowka_zdjec(&suma));
         if !self.zamowienie {
-            let cena = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .items_end()
-                .whitespace_nowrap()
-                .child(
-                    div().text_size(px(36.0)).line_height(px(42.0)).font_weight(WAGA_TYTULU).child(suma.cena.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(DROBNE))
-                        .line_height(px(28.0))
-                        .text_color(rgb(TEKST_DRUGI))
-                        .child(sztuk(suma.sztuki)),
-                );
-            let prawa = div().child(cena).child(self.przycisk_podsumowania(&suma, cx));
-            return self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, prawa);
+            let prawa = cena_w_stopce(&suma).child(self.przycisk_do_sprawdzania(&suma, cx));
+            return self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, None, prawa);
         }
+        let opis = if suma.sztuki == 0 { "Nie wybrano jeszcze zdjęć".to_string() } else { Self::opis_sumy(&suma) };
         let kolumna = div()
             .child(kroki(1))
             .child(self.papiery_zamowienia(cx))
-            .child(self.razem(&suma))
+            .child(self.razem(&suma, opis))
+            .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_do_sprawdzania(&suma, cx).rozciagniety()));
+        self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, None, kolumna)
+    }
+
+    /// Wszystko, co klient zamówił, zanim to wyśle: ta sama lista i te same narzędzia, ale bez
+    /// reszty zdjęć z nośnika.
+    pub fn sprawdzanie_zamowienia(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let widoczne = self.klatka(window, cx);
+        let sumy = self.wybor.sumy(&self.wybrane_produkty());
+        let mut suma = Suma::default();
+        for s in &sumy {
+            suma.zdjecia += s.zdjecia;
+            suma.sztuki += s.sztuki;
+            suma.cena.0 += s.cena.0;
+        }
+        let razem = sztuk(suma.sztuki);
+        let gora = gora("Sprawdź zdjęcia", if self.zamowienie { razem } else { format!("Krok 3 z 3, {razem}") })
+            .child(div().flex_1())
+            .child(self.przyciski_wielkosci(64.0, cx))
+            .children(self.przycisk_zamowienie(cx));
+        let papiery = self.zakladki_sprawdzania(&sumy, cx).map(|zakladki| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(80.0))
+                .px(px(BRZEG))
+                .border_t_1()
+                .border_color(rgba(LINIA))
+                .child(zakladki)
+        });
+        let gora = div().bg(rgb(BIALE)).border_b_1().border_color(rgba(LINIA)).child(gora).children(papiery);
+        let praca = div()
+            .children(self.klopot_z_nosnikiem().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(self.kafelki())
+                    .child(self.pole_zdjec(widoczne.start, cx)),
+            );
+        let wskazowka = self.wskazowka_sprawdzania(&suma);
+        let (wroc, cofnij) = (self.przycisk_do_listy(cx), self.przycisk_cofnij(cx));
+        if !self.zamowienie {
+            let prawa = cena_w_stopce(&suma).child(self.przycisk_podsumowania(&suma, cx));
+            return self.uklad(gora, praca, wroc, wskazowka, cofnij, prawa);
+        }
+        let pozycje = self.formaty.iter().zip(&sumy).map(|(&kanal, s)| {
+            let opis = match s.sztuki {
+                0 => "Bez zdjęć".to_string(),
+                ile => format!("{}, {}", sztuk(ile), s.cena),
+            };
+            self.wiersz_zamowienia(format!("zamowiony{kanal}").into(), kanal, opis, TEKST_DRUGI)
+                .pr(px(16.0))
+                .border_1()
+                .border_color(rgba(LINIA))
+                .bg(rgb(TLO))
+        });
+        let zamowienie = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .px(px(BRZEG))
+            .pt(px(12.0))
+            .child(self.naglowek_zamowienia("Zamówienie", cx))
+            .children(pozycje);
+        let kolumna = div()
+            .child(kroki(2))
+            .child(zamowienie)
+            .child(self.razem(&suma, sztuk(suma.sztuki)))
             .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_podsumowania(&suma, cx).rozciagniety()));
-        self.uklad(gora, praca, self.przycisk_formaty(cx), wskazowka, kolumna)
+        self.uklad(gora, praca, wroc, wskazowka, cofnij, kolumna)
     }
 
     /// Jedno zdjęcie na cały ekran. „Gotowe” stoi tam, gdzie na liście „Dalej”.
@@ -875,7 +936,7 @@ impl Kiosk {
                     Przycisk::nowy("powiekszenie-gotowe", "Gotowe", Wyglad::Glowny)
                         .ikona_przed(ikony::PTASZEK)
                         .rozciagniety()
-                        .klik(cx.listener(|k, _, _, cx| k.przejdz(Ekran::Zdjecia, cx))),
+                        .klik(cx.listener(|k, _, _, cx| k.przejdz(k.ekran_listy(), cx))),
                 ),
             );
         let wczytuje = self.miejsce_powiekszenia(id).is_none();
@@ -901,6 +962,17 @@ impl Kiosk {
             .child(stopka)
             .into_any_element()
     }
+}
+
+/// Cena obok „Dalej”, gdy klient schował kolumnę z zamówieniem.
+fn cena_w_stopce(suma: &Suma) -> Div {
+    let cena =
+        div().text_size(px(36.0)).line_height(px(42.0)).font_weight(WAGA_TYTULU).child(suma.cena.to_string());
+    let sztuki =
+        div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(TEKST_DRUGI)).child(sztuk(suma.sztuki));
+    div().child(
+        div().flex_1().min_w_0().flex().flex_col().items_end().whitespace_nowrap().child(cena).child(sztuki),
+    )
 }
 
 /// Telefon jest podłączony, ale nie pokazuje zdjęć. Program sam zauważy, kiedy zacznie.

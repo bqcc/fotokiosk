@@ -18,6 +18,7 @@ use rdzen::{
     Prostokat, chmurki,
     gesty::Cel,
     kadr::{Kadr, Kadrowanie},
+    produkty::Kanal,
     siatka::{Narzedzie, Panel, bok_rogu, ramka_na_ekranie},
     wybor::{ZdjecieId, numer_kopii},
     zaznaczenie::Zakres,
@@ -214,55 +215,66 @@ impl Kiosk {
     }
 
     fn kafelek(&self, i: usize) -> Kafelek {
-        let id = self.kolejnosc[i];
-        let zdjecie = match self.obrazek(id, self.miejsce_obrazu(i), self.gesty.kadrowane() == Some(i)) {
+        let (id, kanal) = (self.kolejnosc[i], self.kanal_miejsca(i));
+        let zdjecie = match self.obrazek(id, kanal, self.miejsce_obrazu(i), self.gesty.kadrowane() == Some(i)) {
             Some(obrazek) => Zdjecie::Jest(obrazek),
             None if self.uszkodzone(id) => Zdjecie::Uszkodzone,
             None => Zdjecie::Wczytuje(self.z_telefonu()),
         };
-        let aktywne = self.aktywne() == Some(id);
+        let aktywne = self.aktywne() == Some(id) && kanal == self.kanal();
         Kafelek {
             pole: self.siatka.pole(i),
             pasek: self.siatka.pasek(i),
             sztuki: self.siatka.sztuki(i),
             zdjecie,
-            wybrane: self.pozycja(id).map(|p| Wybrane { sztuki: p.sztuki, aktywne }),
+            wybrane: self.wybor.pozycja(id, kanal).map(|p| Wybrane { sztuki: p.sztuki, aktywne }),
             do_zaznaczenia: self.zaznaczenie.as_ref().map(|z| DoZaznaczenia {
                 zaznaczone: z.jest(id),
                 poczatek: z.zakres() == Zakres::Koniec(id),
             }),
             kopia: Some(numer_kopii(id)).filter(|&nr| nr > 0).map(|nr| format!("Kopia {nr}").into()),
             podpis: self.podpis(id),
-            chmurki: self.chmurki(id),
+            chmurki: match &self.sprawdzanie {
+                // Obok siebie leżą odbitki na różnych papierach, więc każda ma swoją nazwę.
+                Some(s) if s.tylko.is_none() && self.formaty.len() > 1 => {
+                    let (napis, skrot) = self.nazwa_wsrod_wybranych(kanal);
+                    vec![Chmurka { napis: napis.into(), skrot: skrot.into() }]
+                }
+                _ => self.chmurki(id, kanal),
+            },
         }
     }
 
     /// `None`, dopóki nie ma podglądu.
-    fn obrazek(&self, id: ZdjecieId, miejsce: Option<Miejsce>, trzymana: bool) -> Option<Obrazek> {
+    fn obrazek(&self, id: ZdjecieId, kanal: Kanal, miejsce: Option<Miejsce>, trzymana: bool) -> Option<Obrazek> {
         let obraz = self.podglad(id)?.obraz.clone();
-        let ramka = self.kadr(id).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana });
+        let ramka = self.kadr(id, kanal).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana });
         Some(Obrazek { obraz, miejsce: miejsce?, ramka })
     }
 
     /// „10x15 - 2” dla każdego z pozostałych formatów, w których klient zamówił to zdjęcie.
-    fn chmurki(&self, id: ZdjecieId) -> Vec<Chmurka> {
+    fn chmurki(&self, id: ZdjecieId, kanal: Kanal) -> Vec<Chmurka> {
         if self.formaty.len() < 2 {
             return Vec::new();
         }
-        let sztuki = |k| Some((k, self.wybor.pozycja(id, k)?.sztuki)).filter(|_| k != self.kanal());
-        let napis = |(k, sztuki)| {
-            let produkt = self.produkt(k);
-            // Sam format nie wystarczy, gdy klient wybrał go na dwóch papierach.
-            let takich = self.formaty.iter().filter(|&&k| self.produkt(k).format == produkt.format).count();
-            let napis = |nazwa: String| format!("{nazwa} - {sztuki}").into();
-            if takich > 1 {
-                Chmurka { napis: napis(produkt.nazwa_krotsza()), skrot: napis(produkt.skrot()) }
-            } else {
-                let sam_format: SharedString = napis(produkt.format.clone());
-                Chmurka { napis: sam_format.clone(), skrot: sam_format }
-            }
+        let sztuki = |k| Some((k, self.wybor.pozycja(id, k)?.sztuki)).filter(|_| k != kanal);
+        let chmurka = |(k, sztuki)| {
+            let (napis, skrot) = self.nazwa_wsrod_wybranych(k);
+            Chmurka { napis: format!("{napis} - {sztuki}").into(), skrot: format!("{skrot} - {sztuki}").into() }
         };
-        self.formaty.iter().filter_map(|&k| sztuki(k)).map(napis).collect()
+        self.formaty.iter().filter_map(|&k| sztuki(k)).map(chmurka).collect()
+    }
+
+    /// Najkrótsza nazwa papieru, której klient nie pomyli z innym wybranym, i jej skrót. Sam
+    /// format nie wystarczy, gdy wybrał go na dwóch papierach.
+    pub fn nazwa_wsrod_wybranych(&self, kanal: Kanal) -> (String, String) {
+        let produkt = self.produkt(kanal);
+        let takich = self.formaty.iter().filter(|&&k| self.produkt(k).format == produkt.format).count();
+        if takich > 1 {
+            (produkt.nazwa_krotsza(), produkt.skrot())
+        } else {
+            (produkt.format.clone(), produkt.format.clone())
+        }
     }
 
     fn narzedzia(&self, gora: f32, wysokosc: f32) -> Option<Narzedzia> {
@@ -286,7 +298,8 @@ impl Kiosk {
         let pole = Prostokat { x: 0.0, y: 0.0, szer: NA_PASKU_SZER, wys: NA_PASKU_WYS };
         let formaty = self.edytowane_formaty();
         let miniatura = |id| {
-            let obrazek = self.obrazek(id, self.miejsce_w_polu(id, pole), false);
+            let kanal = self.kanal();
+            let obrazek = self.obrazek(id, kanal, self.miejsce_w_polu(id, kanal, pole), false);
             let sztuki = formaty.iter().filter_map(|&k| self.wybor.pozycja(id, k)).map(|p| p.sztuki);
             (obrazek, sztuki.sum::<u32>())
         };
@@ -328,7 +341,7 @@ impl Kiosk {
 
     /// Jedno zdjęcie na cały ekran. Dotyk obsługuje `aplikacja`, tak samo jak na liście.
     pub fn powiekszone_zdjecie(&self, id: ZdjecieId) -> impl IntoElement + use<> {
-        let obrazek = self.obrazek(id, self.miejsce_powiekszenia(id), self.gesty.kadrowane().is_some());
+        let obrazek = self.obrazek(id, self.kanal(), self.miejsce_powiekszenia(id), self.gesty.kadrowane().is_some());
         let pole = self.pole_powiekszenia.clone();
         canvas(
             |_, _, _| {},

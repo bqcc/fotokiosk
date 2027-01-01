@@ -13,6 +13,7 @@ pub mod kolejnosc;
 pub mod naciskanie;
 pub mod produkty;
 pub mod siatka;
+pub mod sprawdzanie;
 pub mod tasma;
 pub mod wybor;
 pub mod zaznaczenie;

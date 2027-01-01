@@ -12,9 +12,16 @@ use windows::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-/// Przejazdy: wielkość zdjęć i prędkość w pikselach na sekundę. Pierwszy to zwykłe oglądanie,
-/// drugi rysuje najwięcej zdjęć naraz, trzeci to mocne machnięcie palcem.
-const PRZEJAZDY: [(usize, f32); 3] = [(3, 2000.0), (7, 2000.0), (7, 8000.0)];
+/// Przejazdy: ekran, wielkość zdjęć i prędkość w pikselach na sekundę. Pierwszy to zwykłe
+/// oglądanie, drugi rysuje najwięcej zdjęć naraz, trzeci to mocne machnięcie palcem. Dwa
+/// ostatnie: sprawdzanie zamówienia, w którym są wszystkie zdjęcia, każde na dwóch papierach.
+const PRZEJAZDY: [(Ekran, usize, f32); 5] = [
+    (Ekran::Zdjecia, 3, 2000.0),
+    (Ekran::Zdjecia, 7, 2000.0),
+    (Ekran::Zdjecia, 7, 8000.0),
+    (Ekran::Sprawdzanie, 3, 2000.0),
+    (Ekran::Sprawdzanie, 7, 2000.0),
+];
 const PRZEWIJANIE: f64 = 8.0;
 
 enum Krok {
@@ -113,7 +120,7 @@ impl Pomiar {
     }
 
     pub fn klatka(&mut self, k: &mut Kiosk, czas: f64, cx: &mut Context<Kiosk>) {
-        if k.ekran != Ekran::Zdjecia {
+        if !matches!(k.ekran, Ekran::Zdjecia | Ekran::Sprawdzanie) {
             return;
         }
         let widoczne = k.siatka.widoczne(k.przewiniecie, k.wysokosc_listy());
@@ -154,7 +161,7 @@ impl Pomiar {
                     .iter()
                     .filter(|&&id| k.podglady.daj(id).is_none() && !k.podglady.uszkodzone(id))
                     .count();
-                let (wielkosc, predkosc) = PRZEJAZDY[p.nr];
+                let (ekran, wielkosc, predkosc) = PRZEJAZDY[p.nr];
                 k.przewiniecie += predkosc * dt as f32;
                 if czas - p.od <= PRZEWIJANIE {
                     return;
@@ -167,7 +174,7 @@ impl Pomiar {
                 let puste = p.puste as f64 / p.kafelki as f64 * 100.0;
                 let (razy, zdjec) = p.przestawienia;
                 let (klatki, praca) = (rozklad(&mut p.klatki), rozklad(&mut p.praca));
-                self.raport += &format!("\nwielkość {wielkosc}, {predkosc} px/s przez {PRZEWIJANIE} s\n");
+                self.raport += &format!("\n{ekran:?}, wielkość {wielkosc}, {predkosc} px/s przez {PRZEWIJANIE} s\n");
                 self.zapisz("  zdjęcia naraz na ekranie, średnio", naraz);
                 self.zapisz("  odstępy klatek", format!("{ile} klatek, {klatki}"));
                 self.zapisz("  klatki dłuższe niż 25 ms", zgubione);
@@ -176,7 +183,14 @@ impl Pomiar {
                 self.zapisz("  przestawienia widocznych zdjęć", format!("{razy} razy, razem {zdjec} zdjęć"));
                 let poznane = k.proporcje.iter().filter(|&&p| p != 0.0).count();
                 self.zapisz("  poznane kształty zdjęć", format!("{poznane} po {:.0} s od otwarcia", czas - self.start));
-                if let Some(&(wielkosc, _)) = PRZEJAZDY.get(nastepny) {
+                if let Some(&(ekran, wielkosc, _)) = PRZEJAZDY.get(nastepny) {
+                    if ekran != k.ekran {
+                        zamow_wszystko(k);
+                        let od = teraz();
+                        k.zacznij_sprawdzanie(cx);
+                        let (odbitki, ms) = (k.kolejnosc.len(), (teraz() - od) * 1000.0);
+                        self.zapisz("\notwarcie sprawdzania [ms]", format!("{ms:.1}, odbitek: {odbitki}"));
+                    }
                     k.ustaw_wielkosc(wielkosc, None);
                     self.krok = Krok::Przewijanie(Przejazd::nowy(nastepny, teraz()));
                     return;
@@ -191,6 +205,14 @@ impl Pomiar {
                 cx.quit();
             }
         }
+    }
+}
+
+fn zamow_wszystko(k: &mut Kiosk) {
+    let drugi = k.produkty.iter().map(|p| p.kanal).find(|kanal| !k.formaty.contains(kanal));
+    k.formaty.extend(drugi);
+    for id in 0..k.zdjecia.len() as u32 {
+        k.formaty.iter().for_each(|&kanal| k.wybor.ustaw_sztuki(id, kanal, 1));
     }
 }
 

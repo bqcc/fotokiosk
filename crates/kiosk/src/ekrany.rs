@@ -13,14 +13,15 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Render, ScrollEvent, SharedString, Window, canvas, div,
-    ease_out_quint, img, prelude::*, px, relative, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollEvent, SharedString, Window, canvas, div,
+    ease_out_quint, prelude::*, px, relative, rgb, rgba,
 };
 use nosniki::{Nosnik, Rodzaj};
 use rdzen::{
     daty,
     foldery::{Okruszek, okruszki},
     kolejnosc::{Wedlug, rozmiar_pliku},
+    produkty::Kanal,
     siatka::WIELKOSCI,
     wybor::{Suma, ZdjecieId, numer_kopii, odmien, plik},
 };
@@ -44,11 +45,15 @@ impl Render for Kiosk {
             Ekran::Start => self.start(window, cx),
             Ekran::Format => self.wybor_formatu(window, cx),
             Ekran::Zdjecia => self.lista_zdjec(window, cx),
+            Ekran::Sprawdzanie => self.sprawdzanie_zamowienia(window, cx),
             Ekran::Powiekszenie => match self.aktywne() {
                 Some(id) => self.powiekszenie(id, window, cx),
                 None => {
-                    self.ekran = Ekran::Zdjecia;
-                    self.lista_zdjec(window, cx)
+                    self.ekran = self.ekran_listy();
+                    match self.ekran {
+                        Ekran::Sprawdzanie => self.sprawdzanie_zamowienia(window, cx),
+                        _ => self.lista_zdjec(window, cx),
+                    }
                 }
             },
         };
@@ -105,19 +110,68 @@ impl Kiosk {
             }))
     }
 
-    pub fn przycisk_podsumowania(&self, suma: &Suma, cx: &mut Context<Self>) -> Przycisk {
+    pub fn przycisk_do_sprawdzania(&self, suma: &Suma, cx: &mut Context<Self>) -> Przycisk {
         let nieczynne = suma.sztuki == 0 || self.przywracanie();
-        Przycisk::nowy("podsumowanie", "Dalej", Wyglad::Dalej)
-            .ikona_po(ikony::PRAWO)
-            .wylaczony(nieczynne)
-            .klik(cx.listener(move |k, _, _, cx| {
+        self.przycisk_dalej("do-sprawdzania", nieczynne, Self::zacznij_sprawdzanie, cx)
+    }
+
+    pub fn przycisk_podsumowania(&self, suma: &Suma, cx: &mut Context<Self>) -> Przycisk {
+        let otworz = |k: &mut Self, cx: &mut Context<Self>| {
+            k.okno = Some(Okno::Podsumowanie);
+            cx.notify();
+        };
+        self.przycisk_dalej("podsumowanie", suma.sztuki == 0, otworz, cx)
+    }
+
+    /// Nieczynne „Dalej” wyróżnia podpowiedź, zamiast nic nie robić.
+    fn przycisk_dalej(
+        &self,
+        id: &'static str,
+        nieczynne: bool,
+        dalej: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Przycisk {
+        Przycisk::nowy(id, "Dalej", Wyglad::Dalej).ikona_po(ikony::PRAWO).wylaczony(nieczynne).klik(cx.listener(
+            move |k, _, _, cx| {
                 if nieczynne {
                     k.zwroc_uwage(cx);
                 } else {
-                    k.okno = Some(Okno::Podsumowanie);
-                    cx.notify();
+                    dalej(k, cx);
                 }
-            }))
+            },
+        ))
+    }
+
+    pub fn przycisk_do_listy(&self, cx: &mut Context<Self>) -> Przycisk {
+        Przycisk::nowy("sprawdzanie-wroc", "Wróć do zdjęć", Wyglad::Zwykly)
+            .ikona_przed(ikony::LEWO)
+            .klik(cx.listener(|k, _, _, cx| k.wroc_do_zdjec(cx)))
+    }
+
+    /// Jest tylko wtedy, gdy klient coś usunął przy sprawdzaniu.
+    pub fn przycisk_cofnij(&self, cx: &mut Context<Self>) -> Option<Przycisk> {
+        self.sprawdzanie.as_ref()?.usuniete.ostatnie()?;
+        let przycisk = Przycisk::nowy("cofnij-usuniecie", "Cofnij usunięcie", Wyglad::Zwykly).ikona_przed(ikony::RESET);
+        Some(przycisk.klik(cx.listener(|k, _, _, cx| k.cofnij_usuniecie(cx))))
+    }
+
+    /// Odbitki na którym papierze widać przy sprawdzaniu, z liczbą zdjęć. Przy jednym nie ma
+    /// czego wybierać. `sumy`: po jednej na każdy wybrany format.
+    pub fn zakladki_sprawdzania(&self, sumy: &[Suma], cx: &mut Context<Self>) -> Option<Div> {
+        let teraz = self.sprawdzanie.as_ref()?.tylko;
+        let widok = |napis: String, tylko: Option<Kanal>, ile: usize, cx: &mut Context<Self>| {
+            let wybrana = tylko == teraz;
+            zakladka(format!("sprawdz{}", tylko.unwrap_or_default()), None, napis, wybrana, cx)
+                .child(liczba_na_zakladce(ile, wybrana))
+                .on_click(cx.listener(move |k, _, _, cx| k.sprawdzaj_tylko(tylko, cx)))
+        };
+        (self.formaty.len() > 1).then(|| {
+            let wszystkie = widok("Wszystkie".into(), None, sumy.iter().map(|s| s.zdjecia).sum(), cx);
+            let formaty = self.formaty.iter().zip(sumy);
+            styl::grupa().child(wszystkie).children(
+                formaty.map(|(&kanal, suma)| widok(self.nazwa_wsrod_wybranych(kanal).0, Some(kanal), suma.zdjecia, cx)),
+            )
+        })
     }
 
     pub fn zakladki_przegladania(&self, cx: &mut Context<Self>) -> Div {
@@ -187,18 +241,8 @@ impl Kiosk {
             let produkt = self.produkt(kanal);
             let wybrany = i == self.format;
             let sztuki = self.wybor.suma(std::slice::from_ref(produkt)).sztuki;
-            let (tlo, kolor) = if wybrany { (NA_WYBRANYM, WYBRANE) } else { (WYBRANE_JASNE, ZNAK) };
             zakladka(format!("f{kanal}"), wybrany.then_some(ikony::PTASZEK), produkt.nazwa_krotsza(), wybrany, cx)
-                .children((sztuki > 0).then(|| {
-                    div()
-                        .min_w(px(40.0))
-                        .px(px(10.0))
-                        .rounded_full()
-                        .text_center()
-                        .bg(rgb(tlo))
-                        .text_color(rgb(kolor))
-                        .child(sztuki.to_string())
-                }))
+                .children((sztuki > 0).then(|| liczba_na_zakladce(sztuki as usize, wybrany)))
                 .on_click(cx.listener(move |k, _, _, cx| {
                     k.format = i;
                     cx.notify();
@@ -289,8 +333,6 @@ impl Kiosk {
     /// Co klient może teraz zrobić na liście zdjęć.
     pub fn wskazowka_zdjec(&self, suma: &Suma) -> (&'static str, &'static str) {
         let pusto = suma.sztuki == 0;
-        let ramka = self.aktywne().is_some_and(|id| self.kadr(id).is_some());
-        let pelny = self.aktywne().and_then(|id| self.pozycja(id)).is_some_and(|p| p.pelny);
         let sa_foldery = !self.zawartosc.foldery.is_empty();
         if self.kolejnosc.is_empty() && sa_foldery {
             (ikony::FOLDER, "Dotknij folderu, żeby zobaczyć, co w nim jest")
@@ -304,13 +346,42 @@ impl Kiosk {
             (ikony::PALEC, "Możesz już wybierać. Reszta zdjęć jeszcze się ładuje")
         } else if pusto {
             (ikony::PALEC, "Dotknij zdjęcia, które chcesz wydrukować")
-        } else if ramka {
-            (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr")
-        } else if pelny {
-            (ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami")
         } else {
-            (ikony::PALEC, "Dotknij następnego zdjęcia albo naciśnij Dalej")
+            let dalej = (ikony::PALEC, "Dotknij następnego zdjęcia albo naciśnij Dalej");
+            self.wskazowka_aktywnego().unwrap_or(dalej)
         }
+    }
+
+    /// Co można zrobić ze zdjęciem, które ma teraz narzędzia.
+    fn wskazowka_aktywnego(&self) -> Option<(&'static str, &'static str)> {
+        let id = self.aktywne()?;
+        if self.pozycja(id)?.pelny {
+            return Some((ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami"));
+        }
+        self.kadr(id, self.kanal()).map(|_| (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr"))
+    }
+
+    /// Co klient może zrobić przy sprawdzaniu. Ostatnio usunięte zdjęcie stoi obok „Cofnij”.
+    pub fn wskazowka_sprawdzania(&self, suma: &Suma) -> (&'static str, String) {
+        let usuniete = self.sprawdzanie.as_ref().and_then(|s| s.usuniete.ostatnie());
+        let (znak, napis) = if let Some(aktywne) = self.wskazowka_aktywnego() {
+            aktywne
+        } else if let Some((id, kanal)) = usuniete {
+            let papier = self.nazwa_wsrod_wybranych(kanal).0;
+            let nazwa = self.nazwa_pliku(id);
+            let skrocona = match nazwa.char_indices().nth(NAJDLUZSZA_NAZWA) {
+                Some((koniec, _)) => format!("{}…", &nazwa[..koniec]),
+                None => nazwa,
+            };
+            return (ikony::KOSZ, format!("Usunięto {skrocona} z {papier}"));
+        } else if suma.sztuki == 0 {
+            (ikony::INFORMACJA, "Nie ma już zdjęć do druku. Wróć do zdjęć i wybierz inne")
+        } else if self.kolejnosc.is_empty() {
+            (ikony::INFORMACJA, "Na tym papierze nie ma zdjęć. Reszta zamówienia jest we Wszystkie")
+        } else {
+            (ikony::PALEC, "Dotknij zdjęcia, żeby je poprawić, albo naciśnij Dalej")
+        };
+        (znak, napis.into())
     }
 
     pub fn z_telefonu(&self) -> bool {
@@ -389,7 +460,9 @@ impl Kiosk {
     }
 
     fn pusta_lista(&self) -> Div {
-        let tekst = if !self.lista_gotowa {
+        let tekst = if self.sprawdzanie.is_some() {
+            "Nie ma tu zdjęć do druku"
+        } else if !self.lista_gotowa {
             "Szukam zdjęć…"
         } else if self.filtr.ma_zakres() {
             "Nie ma zdjęć z tych dni"
@@ -636,7 +709,7 @@ impl Kiosk {
                             .children((okno == Okno::Podsumowanie).then(|| {
                                 div()
                                     .text_color(rgb(NA_ARKUSZU_DRUGI))
-                                    .child("Krok 3 z 3. Sprawdź, czy wszystko się zgadza")
+                                    .child("Sprawdź liczbę sztuk i cenę")
                             })),
                     ),
             )
@@ -667,7 +740,6 @@ impl Kiosk {
                     .line_height(px(40.0))
                     .children(p.tresc.into_iter().map(|t| div().child(t)))
             }))
-            .children((okno == Okno::Podsumowanie).then(|| self.miniatury_wybranych()))
             .children((okno == Okno::Podsumowanie).then(|| self.rachunek()))
             .children((okno == Okno::Wysylanie).then(|| pasek_postepu(self.postep)))
             .child(
@@ -752,7 +824,7 @@ impl Kiosk {
                 znak: ikony::LISTA,
                 tytul: "Podsumowanie",
                 tresc: Vec::new(),
-                zostan: Some("Wróć do zdjęć"),
+                zostan: Some("Wróć do sprawdzania"),
                 dalej: Some(match self.wysylka {
                     Some(_) => ("Wyślij zlecenie", Wyglad::Dalej),
                     None => ("Zakończ próbę", Wyglad::Glowny),
@@ -802,43 +874,7 @@ impl Kiosk {
             let tresc = vec![zostaje.into(), "Spróbuj ponownie. Jeśli to nie pomoże, poproś obsługę.".into()];
             ("Nie udało się wysłać zlecenia", tresc, ("Spróbuj ponownie", Wyglad::Glowny))
         };
-        Pytanie { znak: ikony::UWAGA, tytul, tresc, zostan: Some("Wróć do zdjęć"), dalej: Some(dalej) }
-    }
-
-    /// Kilka pierwszych wybranych zdjęć: szybciej poznać pomyłkę po obrazku niż po liczbie.
-    fn miniatury_wybranych(&self) -> Div {
-        const MIEJSC: usize = 7;
-        let mut widziane = HashSet::new();
-        let wybrane: Vec<_> = self
-            .wybor
-            .pozycje()
-            .filter(|(id, kanal, _)| self.formaty.contains(kanal) && widziane.insert(*id))
-            .map(|(id, ..)| id)
-            .collect();
-        let ile = if wybrane.len() > MIEJSC { MIEJSC - 1 } else { wybrane.len() };
-        let pole = || {
-            div()
-                .size(px(108.0))
-                .flex_none()
-                .rounded(px(styl::ROG_ZDJECIA))
-                .overflow_hidden()
-                .bg(rgb(styl::ARKUSZ_AKCENT_JASNY))
-        };
-        let zdjecia = wybrane[..ile].iter().map(|&id| {
-            pole().children(self.podglad(id).map(|w| {
-                img(w.obraz.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(styl::ROG_ZDJECIA))
-            }))
-        });
-        div().flex().gap(px(16.0)).children(zdjecia).children((wybrane.len() > ile).then(|| {
-            pole()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(DUZE))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(styl::ARKUSZ_AKCENT))
-                .child(format!("+{}", wybrane.len() - ile))
-        }))
+        Pytanie { znak: ikony::UWAGA, tytul, tresc, zostan: Some("Wróć do sprawdzania"), dalej: Some(dalej) }
     }
 
     /// Zamówienie wiersz po wierszu, na dole cena razem.
@@ -879,6 +915,22 @@ impl Kiosk {
 /// Przyciski spod okna nie mogą reagować na palec.
 fn zaslon_przyciski() -> impl IntoElement {
     canvas(|_, _, cx| cx.global::<Dotykane>().zapomnij_miejsca(), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// Tyle znaków nazwy pliku mieści się w podpowiedzi obok przycisku.
+const NAJDLUZSZA_NAZWA: usize = 24;
+
+/// Liczba w kółku na końcu zakładki.
+fn liczba_na_zakladce(ile: usize, wybrana: bool) -> Div {
+    let (tlo, kolor) = if wybrana { (NA_WYBRANYM, WYBRANE) } else { (WYBRANE_JASNE, ZNAK) };
+    div()
+        .min_w(px(40.0))
+        .px(px(10.0))
+        .rounded_full()
+        .text_center()
+        .bg(rgb(tlo))
+        .text_color(rgb(kolor))
+        .child(ile.to_string())
 }
 
 /// Tyle nazw złych zdjęć mieści się w oknie.

@@ -126,7 +126,7 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | 2 | Format i papier | Od 1 do 4 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
 | 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr i pełny kadr z białymi paskami. Później także obracanie ramki i powiększenie |
-| 5 | Przegląd | Tylko wybrane zdjęcia, z podziałem na formaty. Można poprawić i usunąć |
+| 5 | Sprawdź zdjęcia | Tylko wybrane zdjęcia. Zakładki: wszystkie i każdy format osobno. Można poprawić, usunąć i cofnąć usunięcie |
 | 6 | Podsumowanie | Cena, liczba sztuk, ostrzeżenia o małej rozdzielczości, „Wyślij” |
 | 7 | Gotowe | Numer zlecenia, „Możesz odłączyć nośnik” |
 
@@ -308,7 +308,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | **1. Podstawowa aplikacja** (zrobione 30.12.2026) | Nośniki, lista i podglądy zdjęć, formaty i ceny z CSV, siatka z dotykiem, zaznaczanie, sztuki, ramka kadru. **Bez portu 1069 i bez zleceń** | Przewijanie 5000 zdjęć jest płynne, ramka zachowuje się jak w części 6 |
 | **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Płynność i wielkość 1:1 potwierdzone 31.12.2026. Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
-| **4. Pełna droga klienta** | Przegląd wybranych. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
+| **4. Pełna droga klienta** (zrobione 1.01.2027) | Ekran „Sprawdź zdjęcia”. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki na liście, pełny kadr z białymi paskami. Zostało: obracanie ramki i powiększenie na pełnym ekranie | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** (w toku) | Zrobione: odczyt telefonów i aparatów przez kabel (31.12.2026). Zostało: podział zdjęć z Androida na grupy, próba z iPhone'em, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
@@ -355,6 +355,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Kolejność i filtr | „Sortuj”: wg nazwy, daty albo rozmiaru pliku w MB. „Filtruj”: zakres dat, także w folderach. Wg daty są grupy miesięczne (31.12.2026) |
 | Duplikat zdjęcia | Ten sam format, 1 sztuka, ramka na środku, obok oryginału (31.12.2026) |
 | Zaznaczanie wielu zdjęć | Osobny, wyraźnie pokazany tryb, z zakresem „od – do” i przyciskiem „Zaznacz wszystkie wybrane”. Zmiany dotyczą formatu wybranego w oknie albo wszystkich (31.12.2026) |
+| Sprawdzanie przed wysłaniem | Osobny ekran z podziałem na formaty i z zakładką „Wszystkie”. W podsumowaniu zostaje sam rachunek, bez miniatur (1.01.2027) |
 | Klawiatura ekranowa | Własna, w dwóch układach: same cyfry i QWERTY |
 | Cienie | Nagłówek, stopka, kolumna i lekki pod każdym zdjęciem, jeśli nie spowalnia przewijania |
 | Inny nośnik w trakcie zlecenia | Pytanie „Zacząć nowe zlecenie?”, a stare czeka 24 godziny |
