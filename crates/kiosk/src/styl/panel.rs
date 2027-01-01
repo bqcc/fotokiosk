@@ -253,13 +253,14 @@ fn kroki(teraz: usize) -> Div {
 }
 
 /// Pasek u góry pola pracy: tytuł z liczbą zdjęć i przełączniki.
-fn gora(tytul: &'static str, pod_tytulem: String) -> Div {
+fn gora(tytul: &'static str, pod_tytulem: String, kolumna: bool) -> Div {
     let tytul = div()
         .flex()
         .flex_col()
         .flex_none()
-        // „Wybierz” i „Zaznacz” mają różną szerokość, a przyciski obok nie mogą drgać.
-        .min_w(px(272.0))
+        // „Wybierz” i „Zaznacz” mają różną szerokość, a przyciski obok nie mogą drgać. Bez kolumny
+        // pod tytułem jest jeszcze numer kroku, a licznik ładowania zmienia długość.
+        .min_w(px(if kolumna { 272.0 } else { 348.0 }))
         .child(div().text_size(px(34.0)).line_height(px(42.0)).font_weight(WAGA_TYTULU).child(tytul))
         .child(
             div().text_size(px(DROBNE)).line_height(px(26.0)).text_color(rgb(TEKST_DRUGI)).child(pod_tytulem),
@@ -543,7 +544,7 @@ impl Kiosk {
     }
 
     pub fn wybor_formatu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let gora = gora("Wybierz format i papier", self.pod_tytulem(1))
+        let gora = gora("Wybierz format i papier", self.pod_tytulem(1), self.zamowienie)
             .bg(rgb(BIALE))
             .border_b_1()
             .border_color(rgba(LINIA))
@@ -723,7 +724,8 @@ impl Kiosk {
         let widoczne = self.klatka(window, cx);
         let suma = self.wybor.suma(&self.wybrane_produkty());
         let zaznaczanie = self.zaznaczenie.is_some();
-        let gora = gora(if zaznaczanie { "Zaznacz zdjęcia" } else { "Wybierz zdjęcia" }, self.pod_tytulem(2))
+        let tytul = if zaznaczanie { "Zaznacz zdjęcia" } else { "Wybierz zdjęcia" };
+        let gora = gora(tytul, self.pod_tytulem(2), self.zamowienie)
             .child(
                 div()
                     .flex()
@@ -864,7 +866,8 @@ impl Kiosk {
             suma.cena.0 += s.cena.0;
         }
         let razem = sztuk(suma.sztuki);
-        let gora = gora("Sprawdź zdjęcia", if self.zamowienie { razem } else { format!("Krok 3 z 3, {razem}") })
+        let pod_tytulem = if self.zamowienie { razem } else { format!("Krok 3 z 3, {razem}") };
+        let gora = gora("Sprawdź zdjęcia", pod_tytulem, self.zamowienie)
             .child(div().flex_1())
             .child(self.przyciski_wielkosci(64.0, cx))
             .children(self.przycisk_zamowienie(cx));

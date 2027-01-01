@@ -433,6 +433,12 @@ fn zmierz(
         {
             let _kolej = zablokuj(&wspolne.odczyt);
             for &i in &paczka {
+                // Rząd na granicy ekranu należy do dwóch ekranów, a kopia ma plik oryginału, więc
+                // to samo zdjęcie bywa w okolicy dwa razy. Liczy się raz.
+                if !std::mem::replace(&mut zostalo[i], false) {
+                    continue;
+                }
+                ile_zostalo -= 1;
                 let (id, sciezka) = &zdjecia[i];
                 let proporcja = if nosniki::to_pdf(sciezka) {
                     strony(wspolne, nr, sciezka, okolica).map(|(proporcje, razem)| {
@@ -451,10 +457,8 @@ fn zmierz(
                     Err(Blad::Odczyt(_)) => bledy += 1,
                     Err(Blad::Obraz(_)) => bledy = 0,
                 }
-                zostalo[i] = false;
             }
         }
-        ile_zostalo -= paczka.len();
         let okolica_gotowa = {
             let mut kolejka = zablokuj(&wspolne.kolejka);
             if kolejka.mierzenie != nr {
@@ -623,6 +627,14 @@ mod testy {
         assert_eq!(numery, [20, 21, 19].into_iter().chain(22..40).chain(0..19).collect::<Vec<_>>());
         // Okolica od razu trafia na ekran, a na końcu nic nie zostaje.
         assert_eq!((zostalo[0], *zostalo.last().unwrap()), (37, 0));
+    }
+
+    /// Rząd na granicy ekranu należy do dwóch ekranów naraz, a kopia ma plik oryginału.
+    #[test]
+    fn zdjecie_dwa_razy_w_okolicy_liczy_sie_raz() {
+        let (numery, zostalo) = kolejno("powtorki", 20, true, &[5, 6, 7, 5, 6, 7, 8, 9]);
+        assert_eq!(numery, [5, 6, 7, 8, 9].into_iter().chain(10..20).chain(0..5).collect::<Vec<_>>());
+        assert_eq!((zostalo[0], *zostalo.last().unwrap()), (15, 0));
     }
 
     #[test]

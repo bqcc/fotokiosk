@@ -271,6 +271,8 @@ pub struct Kiosk {
 
     /// Widać kolumnę z zamówieniem. Schowana oddaje miejsce zdjęciom.
     pub zamowienie: bool,
+    /// Klient sam schował albo przywrócił kolumnę, więc program już o niej nie decyduje.
+    zamowienie_klienta: bool,
     pub widok_formatow: WidokFormatow,
     pub odbitki: Odbitki,
     pub formaty: Vec<Kanal>,
@@ -382,6 +384,7 @@ impl Kiosk {
             lista_gotowa: false,
             blad_listy: None,
             zamowienie: true,
+            zamowienie_klienta: false,
             widok_formatow: WidokFormatow::Lista,
             odbitki: Odbitki::default(),
             formaty: Vec::new(),
@@ -610,6 +613,7 @@ impl Kiosk {
         self.nosnik = None;
         self.odlaczony = false;
         self.zamowienie = true;
+        self.zamowienie_klienta = false;
         self.widok_formatow = WidokFormatow::Lista;
         self.odbitki.zacznij_od_nowa();
         self.formaty.clear();
@@ -634,6 +638,11 @@ impl Kiosk {
     }
 
     pub fn przejdz(&mut self, ekran: Ekran, cx: &mut Context<Self>) {
+        // Przy jednym papierze w kolumnie nie ma czego wybierać, więc miejsce dostają zdjęcia.
+        // Potem kolumna nie zmienia się sama, także gdy na liście dojdzie drugi papier.
+        if !self.zamowienie_klienta && [self.ekran, ekran].contains(&Ekran::Format) {
+            self.zamowienie = ekran == Ekran::Format || self.formaty.len() > 1;
+        }
         self.ekran = ekran;
         self.uwaga = false;
         self.zapomnij_palce();
@@ -649,6 +658,7 @@ impl Kiosk {
 
     pub fn przelacz_zamowienie(&mut self, cx: &mut Context<Self>) {
         self.zamowienie = !self.zamowienie;
+        self.zamowienie_klienta = true;
         // Zdjęcia zmieniają miejsca, więc rozpoczęty gest trafiłby w inne.
         self.zapomnij_palce();
         cx.notify();
@@ -842,7 +852,7 @@ impl Kiosk {
                     self.otworz(nowy, window, cx);
                 }
             }
-            Some(Okno::Przywrocic) => self.przywroc(),
+            Some(Okno::Przywrocic) => self.przywroc(cx),
             Some(Okno::ZapisacZmiany) => self.zapisz_powiekszenie(cx),
             Some(
                 Okno::Zrodlo
@@ -882,7 +892,7 @@ impl Kiosk {
         (sciezka.to_string_lossy().into_owned(), plik.rozmiar)
     }
 
-    fn przywroc(&mut self) {
+    fn przywroc(&mut self, cx: &mut Context<Self>) {
         self.okno = None;
         let Some((zlecenie, _)) = self.odlozone.take() else { return };
         // Od odłożenia zlecenia lista produktów mogła się zmienić.
@@ -896,7 +906,7 @@ impl Kiosk {
         self.dopasuj_przywracane(0);
         self.posortuj();
         if !self.formaty.is_empty() {
-            self.ekran = Ekran::Zdjecia;
+            self.przejdz(Ekran::Zdjecia, cx);
         }
     }
 
