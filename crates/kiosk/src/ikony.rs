@@ -50,11 +50,17 @@ ikony! {
     PELNY_EKRAN = "pelny-ekran.svg";
     OBROT = "obrot.svg";
     PELNY_KADR = "pelny-kadr.svg";
+    /// Kadr bez zachowania proporcji papieru.
+    PRZYTNIJ = "przytnij.svg";
+    /// Odbicie zdjęcia w lustrze.
+    ODBIJ_POZIOMO = "odbij-poziomo.svg";
+    ODBIJ_PIONOWO = "odbij-pionowo.svg";
     /// Kadr z powrotem taki jak na początku.
     RESET = "reset.svg";
     FILTR = "filtr.svg";
     /// Więcej możliwości.
     KROPKI = "kropki.svg";
+    DRUKUJ = "drukuj.svg";
     DUPLIKAT = "duplikat.svg";
     SORTUJ = "sortuj.svg";
     NAZWA = "nazwa.svg";

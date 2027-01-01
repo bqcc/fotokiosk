@@ -44,10 +44,12 @@ impl Kiosk {
 
     pub fn okno_sztuk(&self, cx: &mut Context<Self>) -> Div {
         let sztuki = self.klawiatura.liczba();
-        let zdjecie = self.aktywne().and_then(|id| self.podglad(id)).map(|w| (w.obraz.clone(), w.proporcja()));
+        let jedno = self.aktywne().filter(|_| self.sztuki_dla == SztukiDla::Aktywnego);
+        let zdjecie = jedno.and_then(|id| self.widok_zdjecia(id, self.kanal()));
         let czego = match self.sztuki_dla {
             SztukiDla::Aktywnego => format!("Na papierze {}", self.produkt(self.kanal()).nazwa()),
             SztukiDla::Zaznaczonych | SztukiDla::InnegoFormatu => "Tyle samo dla każdego zaznaczonego zdjęcia".into(),
+            SztukiDla::Wszystkich => "Tyle samo dla każdego zdjęcia".into(),
         };
         let pole = div()
             .h(px(112.0))
@@ -92,8 +94,10 @@ impl Kiosk {
                 })),
             )
             .child(pole);
-        // Nowy format bez ani jednej sztuki nie ma sensu, a z zamówienia jeszcze nie ma czego usunąć.
-        let wylaczone = sztuki.is_none() || sztuki == Some(0) && self.sztuki_dla == SztukiDla::InnegoFormatu;
+        // Nowy format bez ani jednej sztuki nie ma sensu, a z zamówienia jeszcze nie ma czego
+        // usunąć. Tak samo przy „Drukuj wszystkie”.
+        let dopiero_dochodza = matches!(self.sztuki_dla, SztukiDla::InnegoFormatu | SztukiDla::Wszystkich);
+        let wylaczone = sztuki.is_none() || sztuki == Some(0) && dopiero_dochodza;
         let (napis, wyglad) = match sztuki {
             Some(0) if !wylaczone => ("Usuń z zamówienia", Wyglad::Grozny),
             _ => ("Gotowe", Wyglad::Glowny),

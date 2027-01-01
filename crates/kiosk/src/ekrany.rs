@@ -18,7 +18,7 @@ use gpui::{
 };
 use nosniki::{Nosnik, Rodzaj};
 use rdzen::{
-    daty,
+    Prostokat, daty,
     foldery::{Okruszek, okruszki},
     kolejnosc::{Wedlug, rozmiar_pliku},
     produkty::Kanal,
@@ -355,8 +355,13 @@ impl Kiosk {
     /// Co można zrobić ze zdjęciem, które ma teraz narzędzia.
     fn wskazowka_aktywnego(&self) -> Option<(&'static str, &'static str)> {
         let id = self.aktywne()?;
-        if self.pozycja(id)?.pelny {
-            return Some((ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami"));
+        let pozycja = self.pozycja(id)?;
+        if pozycja.pelny {
+            let napis = match pozycja.swobodny {
+                Some(_) => "Cały wycięty kawałek zmieści się na odbitce, z białymi paskami",
+                None => "Całe zdjęcie zmieści się na odbitce, z białymi paskami",
+            };
+            return Some((ikony::PELNY_KADR, napis));
         }
         self.kadr(id, self.kanal()).map(|_| (ikony::RUCH, "Przesuń ramkę palcem, żeby zmienić kadr"))
     }
@@ -591,12 +596,13 @@ impl Kiosk {
     /// Okno nad przyciemnionym ekranem.
     fn nakladka(&self, okno: Okno, cx: &mut Context<Self>) -> AnyElement {
         let karta = match okno {
-            Okno::Opcje => return self.menu_opcji(cx).into_any_element(),
+            Okno::Opcje | Okno::OpcjeEdycji => return self.menu_opcji(okno, cx).into_any_element(),
             Okno::Filtr => self.okno_filtru(cx),
             Okno::Kolejnosc => self.okno_kolejnosci(cx),
             Okno::Sztuki => self.okno_sztuk(cx),
             Okno::Edycja => self.okno_edycji(cx),
             Okno::InnyFormat => self.okno_innego_formatu(cx),
+            Okno::DrukujWszystkie => self.okno_druku(cx),
             _ => self.okno_pytania(okno, cx),
         };
         // Krótkie pojawienie się: widać, że to nowe okno nad ekranem, a nie inny ekran.
@@ -618,14 +624,22 @@ impl Kiosk {
             .into_any_element()
     }
 
-    /// Menu przy trzech kropkach aktywnego zdjęcia. Reszta ekranu zostaje jasna, a dotknięcie
-    /// poza menu je zamyka.
-    fn menu_opcji(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Menu przy trzech kropkach: na liście pod aktywnym zdjęciem, na pełnym ekranie nad stopką.
+    /// Reszta ekranu zostaje jasna, a dotknięcie poza menu je zamyka.
+    fn menu_opcji(&self, okno: Okno, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const SZER: f32 = 440.0;
+        const WIERSZ: f32 = 100.0;
+        const BRZEGI: f32 = 22.0;
         const ODSTEP: f32 = 14.0;
-        let kropki = self.miejsce_opcji().unwrap_or_default();
+        let kropki = match okno {
+            Okno::OpcjeEdycji => {
+                let b = self.pole_kropek.get();
+                Prostokat { x: b.left().into(), y: b.top().into(), szer: b.size.width.into(), wys: b.size.height.into() }
+            }
+            _ => self.miejsce_opcji().unwrap_or_default(),
+        };
         let prawo = (kropki.x + kropki.szer).max(SZER + ODSTEP);
-        let pozycja = |id: &'static str, znak, napis: &'static str, opis: &'static str| {
+        let pozycja = |id: &'static str, znak: &'static str, napis: &'static str, opis: &'static str, cx: &mut Context<Self>| {
             let id: SharedString = id.into();
             let skorka = |wcisnieta: bool| if wcisnieta { ARKUSZ_WCISNIETY } else { ARKUSZ };
             div()
@@ -634,7 +648,7 @@ impl Kiosk {
                 .flex()
                 .items_center()
                 .gap(px(20.0))
-                .min_h(px(100.0))
+                .h(px(WIERSZ))
                 .px(px(20.0))
                 .rounded(px(PROMIEN))
                 .bg(rgb(skorka(wcisniety(&id, cx))))
@@ -649,6 +663,20 @@ impl Kiosk {
                 )
                 .child(miejsce(id, false))
         };
+        let odbij = |id, znak, napis, opis, poziomo: bool, cx: &mut Context<Self>| {
+            pozycja(id, znak, napis, opis, cx).on_click(cx.listener(move |k, _, _, cx| k.odbij_aktywne(poziomo, cx)))
+        };
+        let pozycje = match okno {
+            Okno::OpcjeEdycji => vec![
+                odbij("opcje-odbij-poziomo", ikony::ODBIJ_POZIOMO, "Odbij w poziomie", "Zamień lewą stronę z prawą", true, cx),
+                odbij("opcje-odbij-pionowo", ikony::ODBIJ_PIONOWO, "Odbij w pionie", "Zamień górę z dołem", false, cx),
+            ],
+            _ => vec![
+                pozycja("opcje-duplikuj", ikony::DUPLIKAT, "Duplikuj", "To samo zdjęcie z inną ramką", cx)
+                    .on_click(cx.listener(|k, _, _, cx| k.duplikuj(cx))),
+            ],
+        };
+        let wysokosc = BRZEGI + WIERSZ * pozycje.len() as f32;
         let menu = styl::arkusz()
             .absolute()
             .left(px(prawo - SZER))
@@ -658,13 +686,10 @@ impl Kiosk {
             .border_color(rgb(ARKUSZ_LINIA))
             .text_color(rgb(NA_ARKUSZU))
             .occlude()
-            .child(
-                pozycja("opcje-duplikuj", ikony::DUPLIKAT, "Duplikuj", "To samo zdjęcie z inną ramką")
-                    .on_click(cx.listener(|k, _, _, cx| k.duplikuj(cx))),
-            );
+            .children(pozycje);
         // Nad narzędziami jest zdjęcie, więc menu otwiera się pod nimi, jeśli tylko ma tam miejsce.
         let pod = kropki.y + kropki.wys + ODSTEP;
-        let menu = if pod + 130.0 < 1080.0 { menu.top(px(pod)) } else { menu.top(px(kropki.y - ODSTEP - 122.0)) };
+        let menu = if pod + wysokosc < 1080.0 { menu.top(px(pod)) } else { menu.top(px(kropki.y - ODSTEP - wysokosc)) };
         div()
             .id("opcje-zaslona")
             .absolute()
@@ -845,9 +870,21 @@ impl Kiosk {
                 dalej: Some(("Zakończ", Wyglad::Dalej)),
             },
             Okno::NieWyslano => self.niepowodzenie(),
-            Okno::Filtr | Okno::Kolejnosc | Okno::Sztuki | Okno::Opcje | Okno::Edycja | Okno::InnyFormat => {
-                unreachable!("mają własny wygląd")
-            }
+            Okno::ZapisacZmiany => Pytanie {
+                znak: ikony::EDYTUJ,
+                tytul: "Zapisać zmiany zdjęcia?",
+                tresc: vec!["Zmiany dotyczą tylko odbitki. Zdjęcie na Twoim nośniku zostaje takie, jakie było.".into()],
+                zostan: Some("Porzuć zmiany"),
+                dalej: Some(("Zapisz zmiany", Wyglad::Glowny)),
+            },
+            Okno::Filtr
+            | Okno::Kolejnosc
+            | Okno::Sztuki
+            | Okno::Opcje
+            | Okno::OpcjeEdycji
+            | Okno::Edycja
+            | Okno::InnyFormat
+            | Okno::DrukujWszystkie => unreachable!("mają własny wygląd"),
         }
     }
 
@@ -957,7 +994,7 @@ struct Pytanie {
     znak: &'static str,
     tytul: &'static str,
     tresc: Vec<String>,
-    /// Lewy przycisk: nic się nie zmienia.
+    /// Lewy przycisk. Zwykle nic nie zmienia.
     zostan: Option<&'static str>,
     dalej: Option<(&'static str, Wyglad)>,
 }

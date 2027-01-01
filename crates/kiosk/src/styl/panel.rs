@@ -3,7 +3,7 @@
 
 use super::{Karta, Narzedzia, Skorka, Stan, cien, cien_wewnatrz, przejscie};
 use crate::{
-    aplikacja::{Kiosk, Przegladanie},
+    aplikacja::{Kiosk, Okno, Przegladanie},
     czesci::*,
     ekrany::{NOSNIKI, ikona_nosnika, opis_nosnika, sztuk},
     formaty::{WYSOKOSC_ODBITEK, WidokFormatow},
@@ -11,16 +11,19 @@ use crate::{
     motyw::*,
 };
 use gpui::{
-    AnyElement, Background, Bounds, ContentMask, Context, Corners, Div, FontWeight, ImageFormat, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
+    AnyElement, Background, Bounds, ContentMask, Context, Corners, Div, FontWeight, ImageFormat, ObjectFit, Pixels, SharedString, Stateful, Window, canvas, div, img,
     point, prelude::*, px, relative, rgb, rgba,
 };
 use rdzen::{
-    kadr::Kadrowanie,
     produkty::Kanal,
     siatka::Narzedzie,
     wybor::{NAJWIECEJ_FORMATOW, Suma, ZdjecieId, odmien},
 };
-use std::sync::{Arc, LazyLock};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 // ---- kolory
 
@@ -98,8 +101,9 @@ pub const CIEN_ZDJECIA: (u32, f32, f32) = (0x0B122038, 3.0, 8.0);
 pub const CIEN_NARZEDZI: (u32, f32, f32) = (0x0B122052, 8.0, 24.0);
 /// Linia obok nazwy miesiąca.
 pub const LINIA_GRUPY: u32 = 0xC3CBD8FF;
-/// Tło pod zdjęciem na pełnym ekranie. Ciemne, żeby było widać także białe paski.
-const TLO_POWIEKSZENIA: u32 = 0x18212F;
+/// Tło pod zdjęciem na pełnym ekranie. Ciemne, żeby było widać także białe paski. Ten sam
+/// kolor ma cień na tym, co odpada z kadru, więc nie widać go w pustych rogach obróconego zdjęcia.
+const TLO_POWIEKSZENIA: u32 = CIEN_KADRU >> 8;
 /// Cień, który nagłówek, stopka i kolumna rzucają na pole pracy.
 const CIEN_SASIADA: u32 = 0x0B122047;
 /// Tło, znak i obwódka.
@@ -671,6 +675,56 @@ impl Kiosk {
             .children(kilka.then(|| spokojnie("Dotknij innego papieru, żeby wybierać na niego.")))
     }
 
+    /// Gdzie na nośniku jest klient i jak wrócić wyżej.
+    fn otwarty_folder(&self, cx: &mut Context<Self>) -> Div {
+        let poziom = self.otwarty.len();
+        let (nosnik, opis) = self.nosnik.as_ref().map(opis_nosnika).unwrap_or_default();
+        let (znak, nad) = match self.otwarty.split_last() {
+            None => (self.nosnik.as_ref().map_or(ikony::FOLDER, |n| ikona_nosnika(n.rodzaj)), opis),
+            Some((_, wyzsze)) => {
+                let wyzsze = wyzsze.iter().map(|f| f.to_string_lossy().into_owned());
+                (ikony::FOLDER, std::iter::once(nosnik).chain(wyzsze).collect::<Vec<_>>().join(" › "))
+            }
+        };
+        let tutaj = div()
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .child(ikona(znak, 40.0, ZNAK))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().line_height(px(34.0)).font_weight(FontWeight::BOLD).truncate().child(self.nazwa_otwartego()))
+                    .child(div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(TEKST_DRUGI)).truncate().child(nad)),
+            );
+        let wyzej = (poziom > 0).then(|| {
+            // Z pierwszego poziomu „wyżej” to już początek nośnika.
+            let poczatek = (poziom > 1).then(|| {
+                Przycisk::nowy("folder-poczatek", "Początek", Wyglad::Zwykly)
+                    .wysokosc(64.0)
+                    .klik(cx.listener(|k, _, _, cx| k.wroc_do_folderu(0, cx)))
+            });
+            div()
+                .flex()
+                .gap(px(12.0))
+                .children(self.przycisk_folder_wyzej(cx).map(|p| p.wysokosc(64.0).rozciagniety()))
+                .children(poczatek)
+        });
+        div()
+            .flex_none()
+            .mx(px(BRZEG))
+            .pt(px(12.0))
+            .pb(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .border_b_1()
+            .border_color(rgba(LINIA))
+            .child(tutaj)
+            .children(wyzej)
+    }
+
     fn razem(&self, suma: &Suma, opis: String) -> Div {
         div()
             .flex_none()
@@ -709,7 +763,9 @@ impl Kiosk {
             .child(self.przycisk_zaznaczania(cx))
             .child(self.przyciski_wielkosci(64.0, cx))
             .children(self.przycisk_zamowienie(cx));
-        let foldery = (self.przegladanie == Przegladanie::Foldery).then(|| {
+        // Ścieżka stoi w kolumnie z zamówieniem. Nad zdjęciami jest tylko wtedy, gdy klient ją schował.
+        let w_folderach = self.przegladanie == Przegladanie::Foldery;
+        let foldery = (w_folderach && !self.zamowienie).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -808,6 +864,7 @@ impl Kiosk {
         let opis = if suma.sztuki == 0 { "Nie wybrano jeszcze zdjęć".to_string() } else { Self::opis_sumy(&suma) };
         let kolumna = div()
             .child(kroki(1))
+            .children(w_folderach.then(|| self.otwarty_folder(cx)))
             .child(self.papiery_zamowienia(cx))
             .child(self.razem(&suma, opis))
             .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_do_sprawdzania(&suma, cx).rozciagniety()));
@@ -890,16 +947,22 @@ impl Kiosk {
         self.uklad(gora, praca, wroc, wskazowka, cofnij, kolumna)
     }
 
-    /// Jedno zdjęcie na cały ekran. „Gotowe” stoi tam, gdzie na liście „Dalej”.
+    /// Jedno zdjęcie na cały ekran: kadr, obrót i odbicia. „Gotowe” stoi tam, gdzie na liście
+    /// „Dalej”.
     pub fn powiekszenie(&mut self, id: ZdjecieId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.klatka_powiekszenia(id, window, cx);
         let pozycja = self.pozycja(id).copied();
         let pelny = pozycja.is_some_and(|p| p.pelny);
-        let zmienione = pozycja.is_some_and(|p| p.kadrowanie() != Kadrowanie::Cale);
-        let (znak, wskazowka) = if pelny {
-            (ikony::PELNY_KADR, "Całe zdjęcie zmieści się na odbitce, z białymi paskami")
+        let zmienione = pozycja.is_some_and(|p| p.zmieniona());
+        let przycina = self.przycina();
+        let (znak, wskazowka) = if przycina {
+            (ikony::PRZYTNIJ, "Złap ramkę za bok albo róg. Zostanie to, co jest w środku")
+        } else if pelny && pozycja.is_some_and(|p| p.swobodny.is_some()) {
+            (ikony::PELNY_KADR, "Tak będzie wyglądać odbitka. Wycięty kawałek zmieści się na niej cały")
+        } else if pelny {
+            (ikony::PELNY_KADR, "Tak będzie wyglądać odbitka. Całe zdjęcie zmieści się na niej, z białymi paskami")
         } else {
-            (ikony::RUCH, "Przesuń ramkę palcem. Złap ją za róg, żeby zmienić wielkość")
+            (ikony::RUCH, "Przesuń ramkę palcem. Podziałka pod zdjęciem je obraca")
         };
         let narzedzie = |id: &'static str, napis: &'static str, znak, wyglad, co, cx: &mut Context<Self>| {
             Przycisk::nowy(id, napis, wyglad)
@@ -919,25 +982,78 @@ impl Kiosk {
             .px(px(BRZEG))
             .bg(rgb(BIALE))
             .child(
-                narzedzie("powiekszenie-pelny", "Pełny kadr", znak_pelnego, wyglad_pelnego, Narzedzie::PelnyKadr, cx)
-                    .szerokosc(230.0),
-            )
-            .child(
                 narzedzie("powiekszenie-reset", "Reset", ikony::RESET, Wyglad::Zwykly, Narzedzie::Reset, cx)
                     .szerokosc(170.0)
                     .wylaczony(!zmienione),
             )
-            .child(podpowiedz(znak, wskazowka, false).flex_1())
             .child(
-                div().flex_none().text_color(rgb(TEKST_DRUGI)).child(format!("Papier {}", self.produkt(self.kanal()).nazwa())),
+                // Bez ramki obraca się biała odbitka pod zdjęciem.
+                narzedzie(
+                    "powiekszenie-obroc",
+                    if pelny && !przycina { "Obróć odbitkę" } else { "Obróć ramkę" },
+                    ikony::OBROT,
+                    Wyglad::Zwykly,
+                    Narzedzie::Obroc,
+                    cx,
+                )
+                .szerokosc(250.0),
             )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        Przycisk::nowy("powiekszenie-opcje", "", Wyglad::Zwykly)
+                            .ikona_przed(ikony::KROPKI)
+                            .wysokosc(GLOWNY_PRZYCISK)
+                            .szerokosc(GLOWNY_PRZYCISK)
+                            .klik(cx.listener(|k, _, _, cx| {
+                                k.okno = Some(Okno::OpcjeEdycji);
+                                cx.notify();
+                            })),
+                    )
+                    .child(zapamietaj_miejsce(self.pole_kropek.clone())),
+            )
+            .child(
+                narzedzie("powiekszenie-pelny", "Pełny kadr", znak_pelnego, wyglad_pelnego, Narzedzie::PelnyKadr, cx)
+                    .szerokosc(230.0),
+            )
+            .children(pelny.then(|| {
+                let (znak, wyglad) =
+                    if przycina { (ikony::PTASZEK, Wyglad::Glowny) } else { (ikony::PRZYTNIJ, Wyglad::Zwykly) };
+                Przycisk::nowy("powiekszenie-przytnij", "Przytnij dowolnie", wyglad)
+                    .ikona_przed(znak)
+                    .wysokosc(GLOWNY_PRZYCISK)
+                    .pismo(TRESC)
+                    .szerokosc(300.0)
+                    .klik(cx.listener(|k, _, _, cx| k.przelacz_przycinanie(cx)))
+            }))
+            .child(div().flex_1())
             .child(
                 div().flex().flex_none().w(px(KOLUMNA - BRZEG)).pl(px(BRZEG)).child(
                     Przycisk::nowy("powiekszenie-gotowe", "Gotowe", Wyglad::Glowny)
                         .ikona_przed(ikony::PTASZEK)
                         .rozciagniety()
-                        .klik(cx.listener(|k, _, _, cx| k.przejdz(k.ekran_listy(), cx))),
+                        .klik(cx.listener(|k, _, _, cx| k.zapisz_powiekszenie(cx))),
                 ),
+            );
+        let gora = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(20.0))
+            .h(px(GORA))
+            .pl(px(32.0))
+            .pr(px(BRZEG))
+            .text_color(rgb(BIALE))
+            .child(ikona(znak, 34.0, BIALE))
+            .child(div().flex_1().min_w_0().truncate().child(wskazowka))
+            .child(div().flex_none().child(format!("Papier {}", self.produkt(self.kanal()).nazwa())))
+            .child(
+                Przycisk::nowy("powiekszenie-zamknij", "", Wyglad::Zwykly)
+                    .ikona_przed(ikony::KRZYZYK)
+                    .szerokosc(PRZYCISK)
+                    .klik(cx.listener(|k, _, _, cx| k.zamknij_powiekszenie(cx))),
             );
         let wczytuje = self.miejsce_powiekszenia(id).is_none();
         div()
@@ -945,6 +1061,7 @@ impl Kiosk {
             .flex()
             .flex_col()
             .bg(rgb(TLO_POWIEKSZENIA))
+            .child(gora)
             .children(self.klopot_z_nosnikiem().map(|k| ostrzezenie(k).m(px(BRZEG)).mb(px(0.0))))
             .child(
                 div()
@@ -962,6 +1079,11 @@ impl Kiosk {
             .child(stopka)
             .into_any_element()
     }
+}
+
+/// Niewidoczna warstwa na całym rodzicu, która zapisuje, gdzie on leży w oknie programu.
+fn zapamietaj_miejsce(pole: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(move |miejsce, _, _| pole.set(miejsce), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// Cena obok „Dalej”, gdy klient schował kolumnę z zamówieniem.

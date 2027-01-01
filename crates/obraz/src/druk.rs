@@ -3,7 +3,11 @@
 
 use super::*;
 use moxcms::{ColorProfile, DataColorSpace, Layout, ProfileText, TransformOptions};
-use rdzen::kadr::Kadrowanie;
+use rdzen::{
+    kadr::{Kadr, Kadrowanie, kladzie_poziomo},
+    obrobka::{Obrobka, Obrot},
+};
+use skos::{Poza, Skos};
 use std::{
     path::PathBuf,
     sync::{Condvar, LazyLock},
@@ -30,14 +34,18 @@ pub struct Wydruk {
 /// Ostatnie zmniejszenie robi dokładniejszy filtr, więc nie widać różnicy.
 const ZAPAS: f64 = 2.0;
 
-/// Kadr to ułamki zdjęcia obróconego zgodnie z EXIF.
-pub fn do_druku(dane: &[u8], kadr: Kadrowanie, odbitka: Odbitka) -> Result<Wydruk, Blad> {
-    if let Kadrowanie::Wytnij(k) = kadr
-        && !k.poprawny()
-    {
+/// Kadr to ułamki zdjęcia obróconego zgodnie z EXIF, a potem odbitego. Przy obrocie suwakiem
+/// stoi prosto na obróconym zdjęciu.
+pub fn do_druku(dane: &[u8], kadr: Kadrowanie, obrobka: Obrobka, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+    let dobry = match kadr {
+        Kadrowanie::Wytnij(k) if obrobka.kat == 0.0 => k.poprawny(),
+        Kadrowanie::Wytnij(k) | Kadrowanie::Pelny { kadr: Some(k), .. } => k.sensowny(),
+        Kadrowanie::Cale | Kadrowanie::Pelny { kadr: None, .. } => true,
+    };
+    if !dobry || !obrobka.poprawna() {
         return Err(wada("kadr wychodzi poza zdjęcie"));
     }
-    let robota = Robota { kadr, odbitka };
+    let robota = Robota { kadr, obrobka, odbitka };
     if dane.starts_with(&[0xFF, 0xD8]) { z_jpg(dane, robota) } else { z_innego(dane, robota) }
 }
 
@@ -45,6 +53,7 @@ pub fn do_druku(dane: &[u8], kadr: Kadrowanie, odbitka: Odbitka) -> Result<Wydru
 #[derive(Clone, Copy)]
 struct Robota {
     kadr: Kadrowanie,
+    obrobka: Obrobka,
     odbitka: Odbitka,
 }
 
@@ -97,6 +106,10 @@ struct Plan {
     wys: f64,
     cel: (u32, u32),
     obrot: Orientation,
+    obrobka: Obrobka,
+    /// Obrót suwakiem: z wyciętego kawałka, już odbitego, na gotowy kadr.
+    skos: Option<Skos>,
+    poza: Poza,
     /// Biała kartka pod całym zdjęciem, już po obrocie.
     kartka: Option<(u32, u32)>,
 }
@@ -105,17 +118,58 @@ impl Plan {
     fn nowy(plik: (u32, u32), obrot: Orientation, robota: Robota) -> Result<Self, Blad> {
         let na_bok = na_bok(obrot);
         let zamien = |(a, b): (u32, u32)| if na_bok { (b, a) } else { (a, b) };
-        // Zaokrąglenia mogły wysunąć kadr o włos poza zdjęcie.
-        let (x1, y1, x2, y2) = match robota.kadr {
-            Kadrowanie::Wytnij(k) => {
-                let u = |v: f32| f64::from(v).clamp(0.0, 1.0);
-                (u(k.x), u(k.y), u(k.x + k.szer), u(k.y + k.wys))
-            }
-            Kadrowanie::Cale | Kadrowanie::Pelny { .. } => (0.0, 0.0, 1.0, 1.0),
-        };
         let (szer, wys) = zamien(plik);
-        let (cel, kartka) = rozmiar((x2 - x1) * f64::from(szer), (y2 - y1) * f64::from(wys), robota)?;
-        let (a, b) = (w_pliku(obrot, x1, y1), w_pliku(obrot, x2, y2));
+        let (szer, wys) = (f64::from(szer), f64::from(wys));
+        let Robota { obrobka, odbitka, .. } = robota;
+        let skosny = Obrot::nowy((szer / wys) as f32, obrobka.kat);
+        let (cale, granice) = (Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 1.0 }, skosny.granice());
+        let (kadr, robota) = match robota.kadr {
+            // Laborant nie skadruje za klienta obróconego zdjęcia, bo miałoby puste rogi.
+            Kadrowanie::Cale if !skosny.prosto() => {
+                let (a, b) = (odbitka.dluzszy as f32, odbitka.krotszy as f32);
+                let papier = if szer >= wys { a / b } else { b / a };
+                let kadr = Kadr::domyslny((szer / wys) as f32, papier).dopasowany(&skosny);
+                (kadr, Robota { kadr: Kadrowanie::Wytnij(kadr), ..robota })
+            }
+            Kadrowanie::Cale => (cale, robota),
+            Kadrowanie::Wytnij(k) => (k.dopasowany(&skosny), robota),
+            Kadrowanie::Pelny { kadr, .. } => (kadr.map_or(granice, |k| k.w_granicach(granice)), robota),
+        };
+        let [x, y, k_szer, k_wys] = [kadr.x, kadr.y, kadr.szer, kadr.wys].map(f64::from);
+        // Zaokrąglenia mogły wysunąć prosty kadr o włos poza zdjęcie.
+        let prosty = [x, y, x + k_szer, y + k_wys].map(|v| v.clamp(0.0, 1.0));
+        let (cel, kartka) = match skosny.prosto() {
+            true => rozmiar((prosty[2] - prosty[0]) * szer, (prosty[3] - prosty[1]) * wys, robota)?,
+            false => rozmiar(k_szer * szer, k_wys * wys, robota)?,
+        };
+        let (kawalek, cel, skos) = if skosny.prosto() {
+            (prosty, cel, None)
+        } else {
+            // Kawałek zdjęcia pod obróconym kadrem, od razu w gęstości odbitki, i kilka pikseli
+            // zapasu dla filtra.
+            const ZAPAS_FILTRA: f64 = 3.0;
+            let gestosc = f64::from(cel.0) / (k_szer * szer);
+            let rogi = [(x, y), (x + k_szer, y), (x, y + k_wys), (x + k_szer, y + k_wys)].map(|(x, y)| skosny.na_zdjeciu(x, y));
+            let os = |v: [f64; 4], bok: f64| {
+                let zapas = ZAPAS_FILTRA / (bok * gestosc);
+                let od = (v.iter().copied().fold(f64::INFINITY, f64::min) - zapas).clamp(0.0, 1.0);
+                let do_ = (v.iter().copied().fold(f64::NEG_INFINITY, f64::max) + zapas).clamp(0.0, 1.0);
+                if do_ > od { (od, do_) } else { (0.0, 1.0) }
+            };
+            let ((x1, x2), (y1, y2)) = (os(rogi.map(|r| r.0), szer), os(rogi.map(|r| r.1), wys));
+            let pikseli = |ile: f64, bok: f64| (ile * bok * gestosc).round().max(1.0);
+            let (p_szer, p_wys) = (pikseli(x2 - x1, szer), pikseli(y2 - y1, wys));
+            let skos = Skos::nowy(cel, |u, v| {
+                let (a, b) = skosny.na_zdjeciu(x + u * k_szer, y + v * k_wys);
+                ((a - x1) / (x2 - x1) * p_szer, (b - y1) / (y2 - y1) * p_wys)
+            });
+            ([x1, y1, x2, y2], (p_szer as u32, p_wys as u32), Some(skos))
+        };
+        // W pliku zdjęcie nie jest jeszcze odbite.
+        let przed_odbiciem = |x: f64, y: f64| {
+            w_pliku(obrot, if obrobka.poziomo { 1.0 - x } else { x }, if obrobka.pionowo { 1.0 - y } else { y })
+        };
+        let (a, b) = (przed_odbiciem(kawalek[0], kawalek[1]), przed_odbiciem(kawalek[2], kawalek[3]));
         Ok(Self {
             x: a.0.min(b.0),
             y: a.1.min(b.1),
@@ -123,6 +177,9 @@ impl Plan {
             wys: (a.1 - b.1).abs(),
             cel: zamien(cel),
             obrot,
+            obrobka,
+            skos,
+            poza: if kartka.is_some() { Poza::Biale } else { Poza::Nic },
             kartka,
         })
     }
@@ -142,7 +199,11 @@ impl Plan {
     }
 
     fn zapisz(&self, obraz: Obraz, jakosc: u8, zrobione: Option<DateTime>) -> Result<Wydruk, Blad> {
-        let mut obraz = obraz.obrocony(self.obrot);
+        let mut obraz = obraz.obrocony(self.obrot).odbity(self.obrobka.poziomo, self.obrobka.pionowo);
+        if let Some(skos) = &self.skos {
+            let piksele = skos.zrob(&obraz.piksele, (obraz.szer, obraz.wys), self.poza, true);
+            obraz = Obraz { szer: skos.wynik.0, wys: skos.wynik.1, piksele };
+        }
         if let Some(kartka) = self.kartka {
             obraz = obraz.na_kartce(kartka);
         }
@@ -174,8 +235,11 @@ type Wymiary = (u32, u32);
 /// kartki, gdy zdjęcie ma być na niej całe.
 fn rozmiar(szer: f64, wys: f64, robota: Robota) -> Result<(Wymiary, Option<Wymiary>), Blad> {
     let (dluzszy, krotszy) = (f64::from(robota.odbitka.dluzszy), f64::from(robota.odbitka.krotszy));
-    let w_poprzek = matches!(robota.kadr, Kadrowanie::Pelny { w_poprzek: true });
-    let (os, ow) = if (szer >= wys) != w_poprzek { (dluzszy, krotszy) } else { (krotszy, dluzszy) };
+    let poziomo = match robota.kadr {
+        Kadrowanie::Pelny { w_poprzek, .. } => kladzie_poziomo(szer / wys) != w_poprzek,
+        Kadrowanie::Cale | Kadrowanie::Wytnij(_) => szer >= wys,
+    };
+    let (os, ow) = if poziomo { (dluzszy, krotszy) } else { (krotszy, dluzszy) };
     let calkowite = |s: f64, w: f64| (s.round().max(1.0) as u32, w.round().max(1.0) as u32);
     match robota.kadr {
         Kadrowanie::Wytnij(_) => {
@@ -317,8 +381,12 @@ impl Drop for Pamiec {
 #[cfg(test)]
 mod testy {
     use super::{super::testy::*, *};
-    use rdzen::kadr::Kadr;
     use Kadrowanie::{Cale, Pelny};
+
+    /// Zdjęcie bez obrotu suwakiem i bez odbić.
+    fn do_druku(dane: &[u8], kadr: Kadrowanie, odbitka: Odbitka) -> Result<Wydruk, Blad> {
+        super::do_druku(dane, kadr, Obrobka::default(), odbitka)
+    }
 
     const O10X15: Odbitka = Odbitka { dluzszy: 1915, krotszy: 1260, jakosc: 90 };
 
@@ -329,7 +397,7 @@ mod testy {
     }
 
     fn plan(szer: u32, wys: u32, kadr: Kadrowanie, odbitka: Odbitka) -> Plan {
-        Plan::nowy((szer, wys), PROSTO, Robota { kadr, odbitka }).unwrap()
+        Plan::nowy((szer, wys), PROSTO, Robota { kadr, obrobka: Obrobka::default(), odbitka }).unwrap()
     }
 
     fn rozmiar(szer: u32, wys: u32, kadr: Kadrowanie, o: Odbitka) -> (u32, u32) {
@@ -461,7 +529,8 @@ mod testy {
     #[test]
     fn pelny_kadr_ma_biale_paski_i_dokladny_rozmiar_odbitki() {
         // 4:3 na 10x15: paski po bokach, zdjęcie na całą wysokość.
-        let zwykly = Pelny { w_poprzek: false };
+        let zwykly = Pelny { w_poprzek: false, kadr: None };
+        let obrocona = Pelny { w_poprzek: true, kadr: None };
         let p = plan(4000, 3000, zwykly, O10X15);
         assert_eq!((p.cel, p.kartka), ((1680, 1260), Some((1915, 1260))));
         // Panorama: paski u góry i u dołu. Małe zdjęcie zostaje małe, zmniejsza się kartka.
@@ -469,9 +538,9 @@ mod testy {
         let p = plan(640, 480, zwykly, O10X15);
         assert_eq!((p.cel, p.kartka), ((640, 480), Some((730, 480))));
         // Klient przestawił kartkę: poziome zdjęcie na pionowej odbitce i odwrotnie.
-        let p = plan(4000, 3000, Pelny { w_poprzek: true }, O10X15);
+        let p = plan(4000, 3000, obrocona, O10X15);
         assert_eq!((p.cel, p.kartka), ((1260, 945), Some((1260, 1915))));
-        let p = plan(3000, 4000, Pelny { w_poprzek: true }, O10X15);
+        let p = plan(3000, 4000, obrocona, O10X15);
         assert_eq!((p.cel, p.kartka), ((945, 1260), Some((1915, 1260))));
 
         let dane = jpg(3000, 2250, PixelFormat::RGB, &[120, 90, 60]);
@@ -484,6 +553,126 @@ mod testy {
             }
             let na_szerokosci = |u: f32| if w.szer > w.wys { punkt(&w, 0.5, u) } else { punkt(&w, u, 0.5) };
             assert!([0.0, 1.0].iter().all(|&u| blisko(na_szerokosci(u), [120, 90, 60], 4)));
+        }
+    }
+
+    // ---- obróbka klienta
+
+    /// Plik, który po obrocie z EXIF ma ćwiartki w kolorach z `CWIARTKI`.
+    fn cwiartki(exif: u8) -> Vec<u8> {
+        let obrot = Orientation::from_exif(exif).unwrap();
+        let (szer, wys) = if na_bok(obrot) { (800, 1200) } else { (1200, 800) };
+        let prosto = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb(CWIARTKI[usize::from(x >= 600) + 2 * usize::from(y >= 400)]));
+        let plik = image::RgbImage::from_fn(szer, wys, |x, y| {
+            // Odwrotność `w_pliku`: szukamy na ekranie punktu, który leży w tym miejscu pliku.
+            let (u, v) = ((f64::from(x) + 0.5) / f64::from(szer), (f64::from(y) + 0.5) / f64::from(wys));
+            let sa = [(u, v), (1.0 - u, v), (u, 1.0 - v), (1.0 - u, 1.0 - v), (v, u), (1.0 - v, u), (v, 1.0 - u), (1.0 - v, 1.0 - u)];
+            let (a, b) = sa.into_iter().find(|&(a, b)| {
+                let (s, t) = w_pliku(obrot, a, b);
+                (s - u).abs() < 1e-9 && (t - v).abs() < 1e-9
+            }).unwrap();
+            *prosto.get_pixel((a * 1200.0) as u32, (b * 800.0) as u32)
+        });
+        let obraz = turbojpeg::Image {
+            pixels: plik.as_raw().as_slice(),
+            width: szer as usize,
+            pitch: szer as usize * 3,
+            height: wys as usize,
+            format: PixelFormat::RGB,
+        };
+        z_exif(&turbojpeg::compress(obraz, 95, Subsamp::None).unwrap(), exif, &[])
+    }
+
+    const BIALY: [u8; 3] = [255; 3];
+
+    #[test]
+    fn odbicie_po_obrocie_exif_i_z_kadrem() {
+        for exif in 1..=8 {
+            let plik = cwiartki(exif);
+            for (poziomo, pionowo) in [(true, false), (false, true), (true, true)] {
+                let obrobka = Obrobka { kat: 0.0, poziomo, pionowo };
+                let w = super::do_druku(&plik, Cale, obrobka, O10X15).unwrap();
+                assert_eq!((w.szer, w.wys), (1200, 800));
+                for i in 0..4 {
+                    let (x, y) = (0.25 + (i % 2) as f32 * 0.5, 0.25 + (i / 2) as f32 * 0.5);
+                    let kolor = CWIARTKI[i ^ usize::from(poziomo) ^ 2 * usize::from(pionowo)];
+                    assert!(blisko(punkt(&w, x, y), kolor, 6), "exif {exif} {obrobka:?} ćwiartka {i}");
+                    // Kadr wskazuje miejsce na tym, co klient widzi, czyli już odbitym.
+                    let kadr = wytnij(x - 0.1, y - 0.1, 191.5 / 1200.0, 126.0 / 800.0);
+                    let k = super::do_druku(&plik, kadr, obrobka, O10X15).unwrap();
+                    assert!([0.02, 0.98].iter().all(|&r| blisko(punkt(&k, r, r), kolor, 6)), "exif {exif} {obrobka:?} kadr {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn obrocone_zdjecie_bez_pelnego_kadru_nie_ma_bialego() {
+        for exif in [1, 6] {
+            let plik = cwiartki(exif);
+            for kat in [-45.0, -7.5, 0.3, 12.0, 45.0f32] {
+                let obrobka = Obrobka { kat, ..Obrobka::default() };
+                let domyslny = Kadr::domyslny(1.5, 1915.0 / 1260.0).dopasowany(&Obrot::nowy(1.5, kat));
+                for kadr in [Cale, Kadrowanie::Wytnij(domyslny)] {
+                    let w = super::do_druku(&plik, kadr, obrobka, O10X15).unwrap();
+                    // Powierzchni ubywa, ale piksele zostają tej samej wielkości co w pliku.
+                    assert!((w.szer as f32 - domyslny.szer * 1200.0).abs() <= 1.0, "{kat}: {}x{}", w.szer, w.wys);
+                    assert!((w.szer as f32 / w.wys as f32 / (1915.0 / 1260.0) - 1.0).abs() < 0.01);
+                    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.0), (0.0, 0.5)] {
+                        let p = punkt(&w, x, y);
+                        assert!(p.iter().any(|&k| k < 100), "{kat} ({x}, {y}): {p:?}");
+                    }
+                    // Środek czerwonej ćwiartki przesuwa się razem z obrotem.
+                    let (x, y) = Obrot::nowy(1.5, kat).na_ekranie(-0.1, -0.1);
+                    let na_odbitce = |gdzie: f64, ile: f32| 0.5 + gdzie as f32 / ile;
+                    let p = punkt(&w, na_odbitce(x, domyslny.szer), na_odbitce(y, domyslny.wys));
+                    assert!(blisko(p, CWIARTKI[0], 6), "{kat}: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn obrocony_pelny_kadr_ma_biale_rogi() {
+        let plik = cwiartki(6);
+        let obrobka = Obrobka { kat: 20.0, poziomo: true, pionowo: false };
+        let w = super::do_druku(&plik, Pelny { w_poprzek: false, kadr: None }, obrobka, O10X15).unwrap();
+        assert!((w.szer as f32 / w.wys as f32 / (1915.0 / 1260.0) - 1.0).abs() < 0.01);
+        assert!([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().all(|r| punkt(&w, r.0, r.1) == BIALY));
+        // Po odbiciu na środku od lewej jest zieleń, a od prawej czerwień, obrócone o 20 stopni.
+        assert!(blisko(punkt(&w, 0.4, 0.3), CWIARTKI[1], 6) && blisko(punkt(&w, 0.65, 0.45), CWIARTKI[0], 6));
+        // Kawałek z samego zdjęcia nie ma białego poza paskami kartki.
+        let kawalek = Kadr { x: 0.45, y: 0.35, szer: 0.1, wys: 0.3 };
+        let w = super::do_druku(&plik, Pelny { w_poprzek: false, kadr: Some(kawalek) }, obrobka, O10X15).unwrap();
+        assert_eq!((w.wys, punkt(&w, 0.02, 0.5), punkt(&w, 0.98, 0.5)), (240, BIALY, BIALY));
+        assert!([(0.2, 0.01), (0.8, 0.01), (0.2, 0.99), (0.8, 0.99)].iter().all(|r| punkt(&w, r.0, r.1).iter().any(|&k| k < 100)));
+    }
+
+    #[test]
+    fn kadr_bez_proporcji_lezy_caly_na_kartce() {
+        let plik = cwiartki(1);
+        // Wąski pionowy pasek z lewej strony: kartka staje pionowo.
+        let pasek = Kadr { x: 0.0, y: 0.0, szer: 0.25, wys: 1.0 };
+        let w = super::do_druku(&plik, Pelny { w_poprzek: false, kadr: Some(pasek) }, Obrobka::default(), O10X15).unwrap();
+        assert_eq!((w.szer, w.wys), (526, 800));
+        assert!(blisko(punkt(&w, 0.5, 0.2), CWIARTKI[0], 6) && blisko(punkt(&w, 0.5, 0.8), CWIARTKI[2], 6));
+        assert_eq!((punkt(&w, 0.1, 0.5), punkt(&w, 0.9, 0.5)), (BIALY, BIALY));
+        let w = super::do_druku(&plik, Pelny { w_poprzek: true, kadr: Some(pasek) }, Obrobka::default(), O10X15).unwrap();
+        assert!(w.szer > w.wys);
+    }
+
+    #[test]
+    fn zla_obrobka_jest_odrzucana() {
+        let plik = jpg(300, 200, PixelFormat::RGB, &[90, 90, 90]);
+        let skos = |kat| Obrobka { kat, ..Obrobka::default() };
+        for (kadr, obrobka) in [
+            (Cale, skos(f32::NAN)),
+            (Cale, skos(50.0)),
+            (wytnij(f32::NAN, 0.0, 0.5, 0.5), skos(5.0)),
+            (wytnij(0.0, 0.0, 0.0, 0.5), skos(5.0)),
+            (Pelny { w_poprzek: false, kadr: Some(Kadr { x: 0.0, y: 0.0, szer: -1.0, wys: 1.0 }) }, skos(0.0)),
+        ] {
+            assert!(super::do_druku(&plik, kadr, obrobka, O10X15).is_err(), "{kadr:?} {obrobka:?}");
         }
     }
 

@@ -3,7 +3,7 @@
 //! W każdej klatce przewijania to najwięcej pracy, a kiosk ma słaby procesor.
 
 use crate::{
-    aplikacja::{Kiosk, Miejsce, Okno},
+    aplikacja::{Kiosk, Miejsce, Okno, PODZIALKA, STOPIEN},
     edycja::NA_PASKU,
     ekrany::{sztuk, zdjec},
     ikony,
@@ -17,9 +17,10 @@ use gpui::{
 use rdzen::{
     Prostokat, chmurki,
     gesty::Cel,
-    kadr::{Kadr, Kadrowanie},
+    kadr::Kadr,
+    obrobka::NAJWIEKSZY_KAT,
     produkty::Kanal,
-    siatka::{Narzedzie, Panel, bok_rogu, ramka_na_ekranie},
+    siatka::{Narzedzie, Panel, bok_rogu, drukuj_wszystkie, ramka_na_ekranie},
     wybor::{ZdjecieId, numer_kopii},
     zaznaczenie::Zakres,
 };
@@ -43,6 +44,7 @@ const CHMURKA_PRZY_RAMCE: (u32, u32) = (0x33, 0x80);
 /// Miejsce na jedno zdjęcie w oknie „Edytuj” i wysokość samego obrazka.
 const NA_PASKU_SZER: f32 = 173.0;
 const NA_PASKU_WYS: f32 = 150.0;
+pub const NA_PASKU_POLE: Prostokat = Prostokat { x: 0.0, y: 0.0, szer: NA_PASKU_SZER, wys: NA_PASKU_WYS };
 const KRESKA: f32 = 14.0;
 const PRZERWA: f32 = 10.0;
 
@@ -61,14 +63,18 @@ struct Obrazek {
     obraz: Arc<RenderImage>,
     miejsce: Miejsce,
     ramka: Option<Ramka>,
+    /// Linie trójpodziału na gotowej odbitce, gdy klient obraca zdjęcie, a ramki nie ma.
+    linie: bool,
 }
 
 struct Ramka {
     kadr: Kadr,
     /// Ustawił ją klient. Bez tego to tylko propozycja i wysyłamy całe zdjęcie.
     klienta: bool,
-    /// Klient właśnie ją przesuwa.
+    /// Klient właśnie ją przesuwa albo obraca zdjęcie pod nią.
     trzymana: bool,
+    /// Bez proporcji papieru: uchwyty ma też na bokach, a puste rogi w środku będą białe.
+    dowolna: bool,
 }
 
 /// Zdjęcie zamówione na papierze, na który klient teraz wybiera.
@@ -133,6 +139,15 @@ struct Teczka {
     wcisnieta: bool,
 }
 
+/// Nazwa miesiąca, folderu albo papieru nad jego zdjęciami.
+struct NazwaGrupy {
+    pole: Prostokat,
+    nazwa: SharedString,
+    zdjecia: SharedString,
+    /// „Drukuj wszystkie” i czy leży na nim palec.
+    drukuj: Option<(Prostokat, bool)>,
+}
+
 /// Przelicza współrzędne listy na okno. Najpierw przewinięcie, potem zaokrąglenie: wszystkie
 /// krawędzie kafelka jadą razem.
 #[derive(Clone, Copy)]
@@ -158,7 +173,14 @@ impl Kiosk {
             .map(|i| self.kafelek(i))
             .collect();
         let teczki = self.teczki(gora, wysokosc);
-        let grupa = |(nr, pole): (usize, Prostokat)| (pole, self.grupy[nr].nazwa.clone(), self.grupy[nr].zdjecia.clone());
+        let grupa = |(nr, pole): (usize, Prostokat)| NazwaGrupy {
+            pole,
+            nazwa: self.grupy[nr].nazwa.clone(),
+            zdjecia: self.grupy[nr].zdjecia.clone(),
+            drukuj: self
+                .mozna_drukowac(nr)
+                .then(|| (drukuj_wszystkie(pole), self.gesty.nacisniety() == Some(Cel::DrukujWszystkie(nr)))),
+        };
         let grupy: Vec<_> = self.siatka.nazwy_grup(gora, wysokosc).map(grupa).collect();
         let narzedzia = self.narzedzia(gora, wysokosc);
         let przewiniecie = self.przewiniecie;
@@ -170,9 +192,7 @@ impl Kiosk {
                 let (x, y) = (f32::from(miejsce.x), f32::from(miejsce.y));
                 let ekran = Ekran { x, y: y - przewiniecie, skala: window.scale_factor() };
                 teczki.iter().for_each(|t| t.rysuj(ekran, window, cx));
-                for (pole, nazwa, zdjecia) in &grupy {
-                    nazwa_grupy(ekran.na(*pole), nazwa.clone(), zdjecia.clone(), window, cx);
-                }
+                grupy.iter().for_each(|g| g.rysuj(ekran, window, cx));
                 // Ptaszki i chmurki wystają poza swoje zdjęcia, więc sąsiednie nie mogą ich
                 // przykryć. Aktywne na końcu, bo wystaje z niego najwięcej.
                 let aktywny = |k: &&Kafelek| k.aktywny();
@@ -216,7 +236,8 @@ impl Kiosk {
 
     fn kafelek(&self, i: usize) -> Kafelek {
         let (id, kanal) = (self.kolejnosc[i], self.kanal_miejsca(i));
-        let zdjecie = match self.obrazek(id, kanal, self.miejsce_obrazu(i), self.gesty.kadrowane() == Some(i)) {
+        let trzymana = self.gesty.kadrowane() == Some(i);
+        let zdjecie = match self.obrazek(id, kanal, self.miejsce_obrazu(i), trzymana) {
             Some(obrazek) => Zdjecie::Jest(obrazek),
             None if self.uszkodzone(id) => Zdjecie::Uszkodzone,
             None => Zdjecie::Wczytuje(self.z_telefonu()),
@@ -247,9 +268,9 @@ impl Kiosk {
 
     /// `None`, dopóki nie ma podglądu.
     fn obrazek(&self, id: ZdjecieId, kanal: Kanal, miejsce: Option<Miejsce>, trzymana: bool) -> Option<Obrazek> {
-        let obraz = self.podglad(id)?.obraz.clone();
-        let ramka = self.kadr(id, kanal).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana });
-        Some(Obrazek { obraz, miejsce: miejsce?, ramka })
+        let (obraz, _) = self.widok_zdjecia(id, kanal)?;
+        let ramka = self.kadr(id, kanal).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana, dowolna: false });
+        Some(Obrazek { obraz, miejsce: miejsce?, ramka, linie: false })
     }
 
     /// „10x15 - 2” dla każdego z pozostałych formatów, w których klient zamówił to zdjęcie.
@@ -284,7 +305,7 @@ impl Kiosk {
             panel: self.siatka.panel(nr, gora, wysokosc),
             sztuki: pozycja.sztuki,
             pelny: pozycja.pelny,
-            zmienione: pozycja.kadrowanie() != Kadrowanie::Cale,
+            zmienione: pozycja.zmieniona(),
             wcisniete: match self.gesty.nacisniety() {
                 Some(Cel::Przycisk { co, .. }) => Some(co),
                 // Widać, skąd wyszło otwarte menu.
@@ -295,7 +316,7 @@ impl Kiosk {
 
     /// Pierwsze z zaznaczonych zdjęć w oknie „Edytuj”: ramka, liczba sztuk i ile jest pozostałych.
     pub fn pasek_miniatur(&self, zaznaczonych: usize) -> impl IntoElement + use<> {
-        let pole = Prostokat { x: 0.0, y: 0.0, szer: NA_PASKU_SZER, wys: NA_PASKU_WYS };
+        let pole = NA_PASKU_POLE;
         let formaty = self.edytowane_formaty();
         let miniatura = |id| {
             let kanal = self.kanal();
@@ -315,7 +336,7 @@ impl Kiosk {
                     let ekran = Ekran { x: x(nr), y, skala };
                     match obrazek {
                         Some(o) => {
-                            let cale = ekran.na(o.miejsce.kartka.unwrap_or(o.miejsce.obraz));
+                            let cale = ekran.na(o.miejsce.kartka.unwrap_or(o.miejsce.calosc));
                             cien_pod(cale, 0.0, styl::CIEN_ZDJECIA, window);
                             o.rysuj(ekran, 0.0, false, window);
                         }
@@ -339,17 +360,28 @@ impl Kiosk {
         .h(px(NA_PASKU_WYS + 40.0))
     }
 
-    /// Jedno zdjęcie na cały ekran. Dotyk obsługuje `aplikacja`, tak samo jak na liście.
+    /// Jedno zdjęcie na cały ekran i podziałka do obracania. Dotyk obsługuje `aplikacja`, tak
+    /// samo jak na liście.
     pub fn powiekszone_zdjecie(&self, id: ZdjecieId) -> impl IntoElement + use<> {
-        let obrazek = self.obrazek(id, self.kanal(), self.miejsce_powiekszenia(id), self.gesty.kadrowane().is_some());
+        let obraca = self.gesty.obraca();
+        let trzymana = self.gesty.kadrowane().is_some() || obraca;
+        let dowolna = self.przycina();
+        let ramka = self.kadr_powiekszenia(id).map(|(kadr, klienta)| Ramka { kadr, klienta, trzymana, dowolna });
+        let obrazek = self.widok_zdjecia(id, self.kanal()).zip(self.miejsce_powiekszenia(id));
+        let obrazek =
+            obrazek.map(|((obraz, _), miejsce)| Obrazek { obraz, miejsce, linie: obraca && ramka.is_none(), ramka });
+        let kat = self.pozycja(id).map_or(0.0, |p| p.obrobka.kat);
         let pole = self.pole_powiekszenia.clone();
         canvas(
             |_, _, _| {},
-            move |_, _, window, _| {
-                let miejsce = pole.get().origin;
-                let ekran = Ekran { x: miejsce.x.into(), y: miejsce.y.into(), skala: window.scale_factor() };
+            move |_, _, window, cx| {
+                let pole = pole.get();
+                let ekran = Ekran { x: pole.origin.x.into(), y: pole.origin.y.into(), skala: window.scale_factor() };
                 if let Some(o) = &obrazek {
                     o.rysuj(ekran, 0.0, true, window);
+                    let (szer, wys) = (f32::from(pole.size.width), f32::from(pole.size.height));
+                    let podzialka = ekran.na(Prostokat { x: 0.0, y: wys - PODZIALKA, szer, wys: PODZIALKA });
+                    rysuj_podzialke(podzialka, kat, obraca, window, cx);
                 }
             },
         )
@@ -421,6 +453,9 @@ impl Kafelek {
         }
         match &self.zdjecie {
             Zdjecie::Jest(obrazek) => {
+                if obrazek.ma_puste_rogi() {
+                    kwadrat(pole, 0.0, CIEN_KADRU >> 8, window);
+                }
                 let rog = if self.wybrane.is_some() || zaznaczone { 0.0 } else { styl::ROG_ZDJECIA };
                 obrazek.rysuj(ekran, rog, self.aktywny(), window);
             }
@@ -557,19 +592,36 @@ fn rysuj_chmurke(linia: &ShapedLine, rozmiar: f32, pole: Prostokat, krycie: Opti
 }
 
 impl Obrazek {
+    /// Obrócone zdjęcie bez białej kartki.
+    fn ma_puste_rogi(&self) -> bool {
+        self.miejsce.kartka.is_none() && self.miejsce.calosc != self.miejsce.obraz
+    }
+
     fn rysuj(&self, ekran: Ekran, rog: f32, aktywne: bool, window: &mut Window) {
         if let Some(kartka) = self.miejsce.kartka {
             let kartka = ekran.na(kartka);
             cien_pod(kartka, 0.0, styl::CIEN_ZDJECIA, window);
             kwadrat(kartka, 0.0, BIEL, window);
         }
-        let miejsce = ekran.na(self.miejsce.obraz);
-        let b = prostokat(miejsce);
+        let calosc = ekran.na(self.miejsce.calosc);
+        if self.ma_puste_rogi() {
+            // W kolorze cienia kadru, więc cień nie odcina się w rogach.
+            kwadrat(calosc, 0.0, CIEN_KADRU >> 8, window);
+        }
+        let widac = ekran.na(self.miejsce.widac);
+        let ramka = self.ramka.as_ref().map(|r| {
+            (r, ramka_na_ekranie(ekran.na(self.miejsce.obraz), r.kadr).zaokraglij(ekran.skala))
+        });
+        if let Some((_, pole)) = ramka.filter(|(r, _)| r.dowolna) {
+            kwadrat(pole, 0.0, BIEL, window);
+        }
         // Nieudane wgranie obrazu do karty graficznej zostawia puste miejsce do następnej klatki.
-        _ = window.paint_image(b, b, px(rog).into(), self.obraz.clone(), 0, false);
-        if let Some(r) = &self.ramka {
-            let na_ekranie = ramka_na_ekranie(miejsce, r.kadr).zaokraglij(ekran.skala);
-            rysuj_ramke(miejsce, na_ekranie, r, aktywne, window);
+        _ = window.paint_image(prostokat(widac), prostokat(calosc), px(rog).into(), self.obraz.clone(), 0, false);
+        if let Some((r, pole)) = ramka {
+            rysuj_ramke(calosc, pole, r, aktywne, window);
+        }
+        if self.linie {
+            trojpodzial(widac, window);
         }
     }
 }
@@ -628,10 +680,11 @@ impl Narzedzia {
                     znak(ikona, x, y, 32.0, kolor, window, cx);
                     continue;
                 }
-                Narzedzie::Opcje => {
+                Narzedzie::Opcje | Narzedzie::PelnyEkran => {
+                    let ikona = if narzedzie == Narzedzie::Opcje { ikony::KROPKI } else { ikony::PELNY_EKRAN };
                     let (tlo, kolor) = if wcisniete { k.wcisniety } else { (BIEL, TEKST) };
                     kwadrat(r, PROMIEN, tlo, window);
-                    znak(ikony::KROPKI, x, y, 38.0, kolor, window, cx);
+                    znak(ikona, x, y, 38.0, kolor, window, cx);
                     continue;
                 }
                 Narzedzie::Sztuki => {
@@ -641,7 +694,6 @@ impl Narzedzia {
                     napis(self.sztuki.to_string().into(), 34.0, FontWeight::BOLD, TEKST, r, window, cx);
                     continue;
                 }
-                Narzedzie::PelnyEkran => (ikony::PELNY_EKRAN, "Pełny ekran", false),
                 Narzedzie::Obroc => (ikony::OBROT, "Obróć", false),
                 // Włączone ma też inny znak, nie tylko kolor.
                 Narzedzie::PelnyKadr if self.pelny => (ikony::PTASZEK, "Pełny kadr", true),
@@ -674,19 +726,36 @@ fn liczba_sztuk(sztuki: u32, pole: Prostokat, window: &mut Window, cx: &mut App)
     rysuj_linie(&linia, 34.0, pole, false, window, cx);
 }
 
-/// „Lipiec 2026” nad zdjęciami z tego miesiąca, a dalej linia do końca listy.
-fn nazwa_grupy(pole: Prostokat, nazwa: SharedString, zdjecia: SharedString, window: &mut Window, cx: &mut App) {
-    // Dół zostaje wolny na chmurki i ptaszki pierwszych zdjęć.
-    let linia = Prostokat { wys: 44.0, ..pole };
-    let tytul = linia_tekstu(nazwa, NAGLOWEK, FontWeight::BOLD, TEKST, window);
-    rysuj_linie(&tytul, NAGLOWEK, linia, true, window, cx);
-    let x = pole.x + f32::from(tytul.width()) + 18.0;
-    let ile = linia_tekstu(zdjecia, DROBNE, FontWeight::NORMAL, TEKST_DRUGI, window);
-    rysuj_linie(&ile, DROBNE, Prostokat { x, y: linia.y + 3.0, ..linia }, true, window, cx);
-    let x = (x + f32::from(ile.width()) + 18.0).round();
-    let kreska = Prostokat { x, y: (linia.y + linia.wys / 2.0 + 2.0).round(), szer: pole.x + pole.szer - x, wys: 2.0 };
-    if kreska.szer > 0.0 {
-        window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA_GRUPY)));
+impl NazwaGrupy {
+    /// „Lipiec 2026”, dalej linia do końca listy, a na jej końcu przycisk.
+    fn rysuj(&self, ekran: Ekran, window: &mut Window, cx: &mut App) {
+        const ODSTEP: f32 = 18.0;
+        let pole = ekran.na(self.pole);
+        // Dół zostaje wolny na chmurki i ptaszki pierwszych zdjęć.
+        let linia = Prostokat { y: pole.y + 2.0, wys: 44.0, ..pole };
+        let mut koniec = pole.x + pole.szer;
+        if let Some((pole, wcisniety)) = self.drukuj {
+            let pole = ekran.na(pole);
+            koniec = pole.x - ODSTEP;
+            let tlo = rgb(if wcisniety { ARKUSZ_WCISNIETY } else { BIEL });
+            let rog = px(styl::promien_przycisku(pole.wys));
+            window.paint_quad(quad(prostokat(pole), rog, tlo, px(2.0), rgb(ARKUSZ_OBRYS), BorderStyle::Solid));
+            znak(ikony::DRUKUJ, pole.x + 39.0, pole.y + pole.wys / 2.0, 30.0, TEKST, window, cx);
+            let napis = linia_tekstu("Drukuj wszystkie".into(), TRESC, FontWeight::SEMIBOLD, TEKST, window);
+            rysuj_linie(&napis, TRESC, Prostokat { x: pole.x + 66.0, ..pole }, true, window, cx);
+        }
+        let ile = linia_tekstu(self.zdjecia.clone(), DROBNE, FontWeight::NORMAL, TEKST_DRUGI, window);
+        // Nazwa folderu bywa dłuższa niż ekran.
+        let miejsce = koniec - pole.x - ODSTEP - f32::from(ile.width());
+        let tytul = skrocona(self.nazwa.clone(), NAGLOWEK, FontWeight::BOLD, TEKST, miejsce, window);
+        rysuj_linie(&tytul, NAGLOWEK, linia, true, window, cx);
+        let x = pole.x + f32::from(tytul.width()) + ODSTEP;
+        rysuj_linie(&ile, DROBNE, Prostokat { x, y: linia.y + 3.0, ..linia }, true, window, cx);
+        let x = (x + f32::from(ile.width()) + ODSTEP).round();
+        let kreska = Prostokat { x, y: (linia.y + linia.wys / 2.0 + 2.0).round(), szer: koniec - x, wys: 2.0 };
+        if kreska.szer > 0.0 {
+            window.paint_quad(fill(prostokat(kreska), rgba(styl::LINIA_GRUPY)));
+        }
     }
 }
 
@@ -705,13 +774,7 @@ fn rysuj_ramke(obraz: Prostokat, r: Prostokat, ramka: &Ramka, aktywne: bool, win
         window.paint_quad(fill(prostokat(p), cien));
     }
     if ramka.trzymana {
-        // Linie trójpodziału pomagają ustawić horyzont i twarz.
-        for t in [1.0 / 3.0, 2.0 / 3.0] {
-            let pion = Prostokat { x: (r.x + r.szer * t).round(), szer: 1.0, ..r };
-            let poziom = Prostokat { y: (r.y + r.wys * t).round(), wys: 1.0, ..r };
-            window.paint_quad(fill(prostokat(pion), rgba(TROJPODZIAL)));
-            window.paint_quad(fill(prostokat(poziom), rgba(TROJPODZIAL)));
-        }
+        trojpodzial(r, window);
     }
     let linia = if aktywne { 3.0 } else { 2.0 };
     if ramka.klienta {
@@ -722,6 +785,70 @@ fn rysuj_ramke(obraz: Prostokat, r: Prostokat, ramka: &Ramka, aktywne: bool, win
     if aktywne {
         narozniki(r, window);
     }
+    if ramka.dowolna {
+        uchwyty_bokow(r, window);
+    }
+}
+
+/// Linie trójpodziału pomagają ustawić horyzont i twarz.
+fn trojpodzial(r: Prostokat, window: &mut Window) {
+    for t in [1.0 / 3.0, 2.0 / 3.0] {
+        let pion = Prostokat { x: (r.x + r.szer * t).round(), szer: 1.0, ..r };
+        let poziom = Prostokat { y: (r.y + r.wys * t).round(), wys: 1.0, ..r };
+        window.paint_quad(fill(prostokat(pion), rgba(TROJPODZIAL)));
+        window.paint_quad(fill(prostokat(poziom), rgba(TROJPODZIAL)));
+    }
+}
+
+/// Grube kreski pośrodku boków ramki bez proporcji. Leżą na zewnątrz, tak jak rogi.
+fn uchwyty_bokow(r: Prostokat, window: &mut Window) {
+    const GRUBOSC: f32 = 8.0;
+    let dlugosc = |bok: f32| (bok * 0.25).round().min(72.0);
+    let (poziomy, pionowy) = (dlugosc(r.szer), dlugosc(r.wys));
+    let (x, y) = ((r.x + (r.szer - poziomy) / 2.0).round(), (r.y + (r.wys - pionowy) / 2.0).round());
+    let uchwyty = [
+        Prostokat { x, y: r.y - GRUBOSC, szer: poziomy, wys: GRUBOSC },
+        Prostokat { x, y: r.y + r.wys, szer: poziomy, wys: GRUBOSC },
+        Prostokat { x: r.x - GRUBOSC, y, szer: GRUBOSC, wys: pionowy },
+        Prostokat { x: r.x + r.szer, y, szer: GRUBOSC, wys: pionowy },
+    ];
+    for u in uchwyty {
+        window.paint_quad(fill(prostokat(u.powieksz(1.5)), rgba(OBWODKA)).corner_radii(px(4.0)));
+        kwadrat(u, 3.0, BIEL, window);
+    }
+}
+
+/// Podziałka w stopniach. Jedzie pod stałą kreską pośrodku, a nad nią stoi obecny kąt.
+fn rysuj_podzialke(pole: Prostokat, kat: f32, trzymana: bool, window: &mut Window, cx: &mut App) {
+    /// Tyle podziałki widać na lewo i na prawo od kreski.
+    const ZASIEG: f32 = 470.0;
+    const KRESKI_OD: f32 = 52.0;
+    const DUZA: f32 = 40.0;
+    let srodek = pole.x + pole.szer / 2.0;
+    let gora = pole.y + KRESKI_OD;
+    let najdalej = NAJWIEKSZY_KAT as i32;
+    for stopien in -najdalej..=najdalej {
+        let droga = (stopien as f32 - kat) * STOPIEN;
+        let widac = 1.0 - (droga / ZASIEG).powi(2);
+        if widac <= 0.0 {
+            continue;
+        }
+        let (wys, szer) = match stopien {
+            0 => (DUZA, 4.0),
+            s if s % 5 == 0 => (DUZA, 2.0),
+            _ => (DUZA * 0.55, 2.0),
+        };
+        let krycie = (widac * if stopien % 5 == 0 { 230.0 } else { 140.0 }) as u32;
+        let kreska = Prostokat { x: srodek + droga - szer / 2.0, y: gora + DUZA - wys, szer, wys };
+        window.paint_quad(fill(prostokat(kreska), rgba(BIEL << 8 | krycie)));
+    }
+    let napis_kata = format!("{}°", format!("{kat}").replace('.', ",").replace('-', "−"));
+    let (tlo, kolor) = if trzymana { (WYBRANE, NA_WYBRANYM) } else { (BIEL, TEKST) };
+    let dymek = Prostokat { x: (srodek - 56.0).round(), y: pole.y + 2.0, szer: 112.0, wys: 40.0 };
+    kwadrat(dymek, 10.0, tlo, window);
+    napis(napis_kata.into(), DUZE, FontWeight::BOLD, kolor, dymek, window, cx);
+    let wskaznik = Prostokat { x: srodek - 3.0, y: dymek.y + dymek.wys, szer: 6.0, wys: gora + DUZA + 6.0 - dymek.y - dymek.wys };
+    kwadrat(wskaznik, 3.0, tlo, window);
 }
 
 /// Uchwyty w rogach. Leżą na zewnątrz linii, żeby nie zasłaniały tego, co będzie na odbitce.

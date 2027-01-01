@@ -6,7 +6,7 @@
 //! Lista jest podzielona na krótkie odcinki układane osobno. Poznanie proporcji jednego
 //! zdjęcia zmienia tylko jego okolicę, a nie wszystko do końca listy.
 
-use crate::{Prostokat, kadr::{Kadr, Uchwyt}};
+use crate::{Prostokat, kadr::{Bok, Kadr, Uchwyt}};
 use std::{
     ops::{Range, RangeInclusive},
     thread,
@@ -22,8 +22,12 @@ const PASEK: f32 = 68.0;
 const POD_ZDJECIEM: f32 = 10.0;
 /// Węższe zdjęcie dostaje pole tej szerokości, żeby zmieścił się podpis i liczba sztuk.
 const NAJWEZSZE_POLE: f32 = 168.0;
-/// Miejsce na nazwę grupy zdjęć, np. „Lipiec 2026”.
-pub const NAGLOWEK_GRUPY: f32 = 72.0;
+/// Miejsce na nazwę grupy zdjęć, np. „Lipiec 2026”, i przycisk „Drukuj wszystkie”.
+pub const NAGLOWEK_GRUPY: f32 = 80.0;
+/// Szerokość i wysokość tego przycisku.
+const DRUKUJ_WSZYSTKIE: (f32, f32) = (292.0, 60.0);
+/// Tyle przycisk wystaje nad nazwę. Pod nim zostaje miejsce na chmurki i ptaszki zdjęć.
+const DRUKUJ_NAD_NAZWA: f32 = 6.0;
 /// Panel z narzędziami pod aktywnym zdjęciem. Razem z odstępem kończy się tam, gdzie może się
 /// zaczynać zdjęcie poniżej.
 const WYSOKOSC_PANELU: f32 = PASEK + ODSTEP - POD_ZDJECIEM;
@@ -44,6 +48,8 @@ const WYROWNANIE: f32 = 4.0;
 const ROG: f32 = 44.0;
 /// Palec łapie róg także tyle poza narysowanym.
 const ZAPAS_ROGU: f32 = 16.0;
+/// Tak daleko od boku kadru bez proporcji palec jeszcze go łapie.
+const ZASIEG_BOKU: f32 = 36.0;
 /// Taką część krótszego boku ramki może zająć jeden róg. Reszta służy do przesuwania.
 const NAJWIEKSZY_ROG: f32 = 0.38;
 /// Róg łapie też tuż obok zdjęcia, bo tam zwykle leży krawędź ramki, a palec celuje w sam
@@ -81,18 +87,24 @@ pub enum Narzedzie {
 }
 
 /// Narzędzia od lewej i szerokość miejsca, w którym każde reaguje na palec. Panel ma zawsze tę
-/// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie. Liczba sztuk jest dokładnie
-/// pośrodku.
+/// samą szerokość, więc przy małych zdjęciach zachodzi na sąsiednie.
 const NARZEDZIA: [(Narzedzie, f32); 8] = [
-    (Narzedzie::PelnyEkran, 152.0),
-    (Narzedzie::Obroc, 128.0),
+    (Narzedzie::PelnyEkran, 76.0),
+    (Narzedzie::Obroc, 96.0),
     (Narzedzie::Mniej, 70.0),
     (Narzedzie::Sztuki, 86.0),
     (Narzedzie::Wiecej, 70.0),
     (Narzedzie::PelnyKadr, 122.0),
     (Narzedzie::Reset, 84.0),
-    (Narzedzie::Opcje, 74.0),
+    (Narzedzie::Opcje, 70.0),
 ];
+
+/// Od lewej krawędzi panelu do środka liczby sztuk.
+fn do_sztuk() -> f32 {
+    let przed: f32 = NARZEDZIA.iter().take_while(|(co, _)| *co != Narzedzie::Sztuki).map(|(_, szer)| szer).sum();
+    let sztuki = NARZEDZIA.iter().find(|(co, _)| *co == Narzedzie::Sztuki).map_or(0.0, |(_, szer)| *szer);
+    przed + sztuki / 2.0
+}
 
 /// Panel z narzędziami, we współrzędnych całej listy.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +125,12 @@ impl Panel {
     pub fn traf(self, x: f32, y: f32) -> Option<Narzedzie> {
         self.narzedzia().find(|(_, pole)| pole.zawiera(x, y)).map(|(narzedzie, _)| narzedzie)
     }
+}
+
+/// Przycisk „Drukuj wszystkie” na prawym końcu miejsca na nazwę grupy.
+pub fn drukuj_wszystkie(nazwa: Prostokat) -> Prostokat {
+    let (szer, wys) = DRUKUJ_WSZYSTKIE;
+    Prostokat { x: nazwa.x + nazwa.szer - szer, y: nazwa.y - DRUKUJ_NAD_NAZWA, szer, wys }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -193,7 +211,8 @@ impl Siatka {
         policz_zmienione(&mut odcinki, &w, wielkosc == 1);
         let mut grupy = grupy.iter().peekable();
         for odcinek in odcinki {
-            if grupy.next_if_eq(&&odcinek.zakres.start).is_some() {
+            // Od jednego zdjęcia mogą się zaczynać dwie nazwy: folder i pierwszy miesiąc w nim.
+            while grupy.next_if_eq(&&odcinek.zakres.start).is_some() {
                 s.nazwy_grup.push(s.wysokosc);
                 s.wysokosc += NAGLOWEK_GRUPY;
             }
@@ -272,12 +291,13 @@ impl Siatka {
     }
 
     /// Panel z narzędziami zdjęcia `i`. Gdy dół zdjęcia jest poza ekranem, panel zatrzymuje się
-    /// przy dolnej krawędzi listy, żeby zawsze było go widać.
+    /// przy dolnej krawędzi listy, żeby zawsze było go widać. Liczba sztuk stoi pośrodku zdjęcia,
+    /// chyba że panel nie zmieściłby się wtedy na ekranie.
     pub fn panel(&self, i: usize, przewiniecie: f32, wysokosc_okna: f32) -> Panel {
         let pole = self.pole(i);
         let szer: f32 = NARZEDZIA.iter().map(|(_, szer)| szer).sum();
         let najdalej = (self.dla.0 - szer - BRZEG_PANELU).max(BRZEG_PANELU);
-        let x = (pole.x + (pole.szer - szer) / 2.0).round().clamp(BRZEG_PANELU, najdalej);
+        let x = (pole.x + pole.szer / 2.0 - do_sztuk()).round().clamp(BRZEG_PANELU, najdalej);
         let najnizej = przewiniecie + wysokosc_okna - WYSOKOSC_PANELU - BRZEG_PANELU;
         let y = (pole.y + pole.wys + POD_ZDJECIEM).min(najnizej).max(pole.y);
         Panel { pole: Prostokat { x, y, szer, wys: WYSOKOSC_PANELU } }
@@ -286,8 +306,16 @@ impl Siatka {
     /// Numery widocznych grup i miejsca na ich nazwy.
     pub fn nazwy_grup(&self, przewiniecie: f32, wysokosc_okna: f32) -> impl Iterator<Item = (usize, Prostokat)> {
         let pole = |&y: &f32| Prostokat { x: ODSTEP, y, szer: self.dla.0 - 2.0 * ODSTEP, wys: NAGLOWEK_GRUPY };
-        let widac = move |p: &Prostokat| p.y + p.wys > przewiniecie && p.y < przewiniecie + wysokosc_okna;
+        let widac = move |p: &Prostokat| {
+            p.y + p.wys > przewiniecie && p.y - DRUKUJ_NAD_NAZWA < przewiniecie + wysokosc_okna
+        };
         self.nazwy_grup.iter().map(pole).enumerate().filter(move |(_, p)| widac(p))
+    }
+
+    /// Grupa, której przycisk „Drukuj wszystkie” jest pod palcem.
+    pub fn traf_drukuj(&self, x: f32, y: f32) -> Option<usize> {
+        let pod_palcem = |(_, nazwa): &(usize, Prostokat)| drukuj_wszystkie(*nazwa).powieksz(6.0).zawiera(x, y);
+        self.nazwy_grup(y - NAGLOWEK_GRUPY, 2.0 * NAGLOWEK_GRUPY).find(pod_palcem).map(|(nr, _)| nr)
     }
 
     /// Zdjęcie pod palcem. Pasek z podpisem też do niego należy.
@@ -603,29 +631,55 @@ pub fn ramka_na_ekranie(obraz: Prostokat, kadr: Kadr) -> Prostokat {
     }
 }
 
+/// Odwrotnie: miejsce całego zdjęcia, gdy `kadr` ma zająć `ramka`.
+pub fn zdjecie_pod_ramka(ramka: Prostokat, kadr: Kadr) -> Prostokat {
+    let (szer, wys) = (ramka.szer / kadr.szer, ramka.wys / kadr.wys);
+    Prostokat { x: ramka.x - kadr.x * szer, y: ramka.y - kadr.y * wys, szer, wys }
+}
+
 /// Bok kwadratu w rogu ramki. W małej ramce rogi się zmniejszają, żeby został środek do przesuwania.
 pub fn bok_rogu(ramka: Prostokat) -> f32 {
     ROG.min(ramka.szer.min(ramka.wys) * 0.3).round()
 }
 
-/// Za co łapie palec. `None`: poza zdjęciem, więc to tło.
-pub fn uchwyt(obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
+/// Za co łapie palec. `None`: poza zdjęciem, więc to tło. `calosc`: tyle zajmuje zdjęcie razem
+/// z obrotem, a bez obrotu to samo co `obraz`.
+pub fn uchwyt(obraz: Prostokat, calosc: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
     let r = ramka_na_ekranie(obraz, kadr);
     let zasieg = (bok_rogu(r) + ZAPAS_ROGU).min(r.szer.min(r.wys) * NAJWIEKSZY_ROG);
     let (prawy, dolny) = (x > r.x + r.szer / 2.0, y > r.y + r.wys / 2.0);
     let rog_x = if prawy { r.x + r.szer } else { r.x };
     let rog_y = if dolny { r.y + r.wys } else { r.y };
-    let blisko = obraz.powieksz(ROG_POZA_ZDJECIEM).zawiera(x, y);
+    let blisko = calosc.powieksz(ROG_POZA_ZDJECIEM).zawiera(x, y);
     if blisko && (x - rog_x).abs() <= zasieg && (y - rog_y).abs() <= zasieg {
         Some(Uchwyt::Rog { prawy, dolny })
     } else {
-        obraz.zawiera(x, y).then_some(Uchwyt::Srodek)
+        calosc.zawiera(x, y).then_some(Uchwyt::Srodek)
     }
 }
 
+/// To samo w kadrze bez proporcji. Tam łapią też całe boki.
+pub fn uchwyt_dowolny(obraz: Prostokat, calosc: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
+    let u = uchwyt(obraz, calosc, kadr, x, y);
+    if matches!(u, Some(Uchwyt::Rog { .. })) {
+        return u;
+    }
+    let r = ramka_na_ekranie(obraz, kadr);
+    let przy = |os: f32, bok: f32| (os - bok).abs();
+    let wzdluz = |os: f32, od: f32, ile: f32| (od..=od + ile).contains(&os);
+    let boki = [
+        (Bok::Lewy, przy(x, r.x), wzdluz(y, r.y, r.wys), r.szer),
+        (Bok::Prawy, przy(x, r.x + r.szer), wzdluz(y, r.y, r.wys), r.szer),
+        (Bok::Gorny, przy(y, r.y), wzdluz(x, r.x, r.szer), r.wys),
+        (Bok::Dolny, przy(y, r.y + r.wys), wzdluz(x, r.x, r.szer), r.wys),
+    ];
+    let trafione = boki.into_iter().filter(|&(_, droga, obok, w_glab)| obok && droga <= ZASIEG_BOKU.min(w_glab * NAJWIEKSZY_ROG));
+    trafione.min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| Uchwyt::Bok(b.0)).or(u)
+}
+
 /// Róg ramki aktywnego zdjęcia pod palcem. Sprawdzać przed zdjęciami, bo róg wystaje poza swoje.
-pub fn rog(obraz: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
-    uchwyt(obraz, kadr, x, y).filter(|u| matches!(u, Uchwyt::Rog { .. }))
+pub fn rog(obraz: Prostokat, calosc: Prostokat, kadr: Kadr, x: f32, y: f32) -> Option<Uchwyt> {
+    uchwyt(obraz, calosc, kadr, x, y).filter(|u| matches!(u, Uchwyt::Rog { .. }))
 }
 
 #[cfg(test)]
@@ -645,6 +699,25 @@ mod testy {
                 rodzaje[(los >> 16) as usize % rodzaje.len()]
             })
             .collect()
+    }
+
+    #[test]
+    fn boki_lapia_tylko_w_kadrze_bez_proporcji() {
+        let obraz = Prostokat { x: 100.0, y: 100.0, szer: 800.0, wys: 600.0 };
+        let kadr = Kadr { x: 0.25, y: 0.25, szer: 0.5, wys: 0.5 };
+        let u = |x, y| uchwyt_dowolny(obraz, obraz, kadr, x, y);
+        assert_eq!(zdjecie_pod_ramka(ramka_na_ekranie(obraz, kadr), kadr), obraz);
+        assert_eq!(u(300.0, 250.0), Some(Uchwyt::Rog { prawy: false, dolny: false }));
+        assert_eq!(u(320.0, 400.0), Some(Uchwyt::Bok(Bok::Lewy)));
+        assert_eq!(u(680.0, 400.0), Some(Uchwyt::Bok(Bok::Prawy)));
+        assert_eq!(u(500.0, 230.0), Some(Uchwyt::Bok(Bok::Gorny)));
+        assert_eq!(u(500.0, 570.0), Some(Uchwyt::Bok(Bok::Dolny)));
+        assert_eq!((u(500.0, 400.0), u(150.0, 400.0)), (Some(Uchwyt::Srodek), Some(Uchwyt::Srodek)));
+        assert_eq!(u(50.0, 400.0), None);
+        assert_eq!(uchwyt(obraz, obraz, kadr, 320.0, 400.0), Some(Uchwyt::Srodek));
+        // Wąski pasek nadal da się przesunąć w całości.
+        let pasek = Kadr { szer: 0.1, ..kadr };
+        assert_eq!(uchwyt_dowolny(obraz, obraz, pasek, 340.0, 400.0), Some(Uchwyt::Srodek));
     }
 
     #[test]
@@ -685,7 +758,9 @@ mod testy {
                         assert_eq!(panel.traf(px, py), Some(narzedzie));
                     }
                     if narzedzie == Narzedzie::Sztuki {
-                        assert_eq!(pole.x + pole.szer / 2.0, panel.pole.x + panel.pole.szer / 2.0);
+                        let przy_brzegu = panel.pole.x == BRZEG_PANELU || panel.pole.x + panel.pole.szer == SZER - BRZEG_PANELU;
+                        let obok = (pole.x + pole.szer / 2.0 - zdjecie.x - zdjecie.szer / 2.0).abs();
+                        assert!(przy_brzegu || obok <= 0.5, "{obok}");
                     }
                     x += pole.szer;
                 }
@@ -874,7 +949,7 @@ mod testy {
     fn rog_i_srodek_ramki() {
         let obraz = Prostokat { x: 100.0, y: 100.0, szer: 300.0, wys: 200.0 };
         let kadr = Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 0.8 };
-        let u = |x, y| uchwyt(obraz, kadr, x, y);
+        let u = |x, y| uchwyt(obraz, obraz, kadr, x, y);
         assert_eq!(u(395.0, 255.0), Some(Uchwyt::Rog { prawy: true, dolny: true }));
         // Cały narysowany kwadrat w rogu działa jak róg.
         let bok = bok_rogu(ramka_na_ekranie(obraz, kadr));
@@ -890,8 +965,8 @@ mod testy {
         assert_eq!(u(70.0, 110.0), None);
         // W małej ramce rogi nie zabierają środka: zostaje ćwierć boku na przesuwanie.
         let maly = Kadr { x: 0.0, y: 0.0, szer: 0.3, wys: 0.4 };
-        assert_eq!(uchwyt(obraz, maly, 145.0, 140.0), Some(Uchwyt::Srodek));
-        assert_eq!(uchwyt(obraz, maly, 138.0, 140.0), Some(Uchwyt::Srodek));
+        assert_eq!(uchwyt(obraz, obraz, maly, 145.0, 140.0), Some(Uchwyt::Srodek));
+        assert_eq!(uchwyt(obraz, obraz, maly, 138.0, 140.0), Some(Uchwyt::Srodek));
     }
 
     #[test]
@@ -902,10 +977,39 @@ mod testy {
             let p = s.pole(i);
             // Dokładnie w wierzchołku i po obu jego stronach.
             for d in [-12.0, 0.0, 30.0] {
-                assert_eq!(rog(p, caly, p.x + d, p.y + d), Some(Uchwyt::Rog { prawy: false, dolny: false }), "{i} {d}");
+                assert_eq!(rog(p, p, caly, p.x + d, p.y + d), Some(Uchwyt::Rog { prawy: false, dolny: false }), "{i} {d}");
             }
-            assert_eq!(rog(p, caly, p.x - ODSTEP - 10.0, p.y), None);
-            assert_eq!(rog(p, caly, p.x + p.szer / 2.0, p.y + p.wys / 2.0), None);
+            assert_eq!(rog(p, p, caly, p.x - ODSTEP - 10.0, p.y), None);
+            assert_eq!(rog(p, p, caly, p.x + p.szer / 2.0, p.y + p.wys / 2.0), None);
+        }
+    }
+
+    #[test]
+    fn folder_i_jego_pierwszy_miesiac_maja_osobne_nazwy() {
+        let p = mieszanka(60);
+        let s = Siatka::default().odswiezona(&p, &[0, 0, 25], SZER, WYS, 3, 0.0);
+        let nazwy: Vec<_> = s.nazwy_grup(0.0, s.wysokosc()).collect();
+        assert_eq!(nazwy.iter().map(|(nr, _)| *nr).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(nazwy[1].1.y, nazwy[0].1.y + NAGLOWEK_GRUPY);
+        assert_eq!(s.pole(0).y, nazwy[1].1.y + NAGLOWEK_GRUPY);
+        assert_eq!((s.ile(), s.pole(25).y), (60, nazwy[2].1.y + NAGLOWEK_GRUPY));
+    }
+
+    #[test]
+    fn drukuj_wszystkie_trafia_w_swoja_grupe() {
+        let p = mieszanka(60);
+        let s = Siatka::default().odswiezona(&p, &[0, 0, 25], SZER, WYS, 3, 0.0);
+        for (nr, nazwa) in s.nazwy_grup(0.0, s.wysokosc()) {
+            let przycisk = drukuj_wszystkie(nazwa);
+            assert!(przycisk.x > nazwa.x && przycisk.x + przycisk.szer == nazwa.x + nazwa.szer);
+            assert!(przycisk.y > 0.0 && przycisk.y + przycisk.wys < nazwa.y + nazwa.wys);
+            for (x, y) in [(2.0, 2.0), (przycisk.szer - 2.0, przycisk.wys - 2.0)] {
+                assert_eq!(s.traf_drukuj(przycisk.x + x, przycisk.y + y), Some(nr));
+                // Zdjęcia ani ich podpisy nie sięgają pod przycisk.
+                assert_eq!(s.traf(przycisk.x + x, przycisk.y + y), None);
+            }
+            assert_eq!(s.traf_drukuj(przycisk.x - 20.0, przycisk.y + 30.0), None);
+            assert_eq!(s.traf_drukuj(przycisk.x + 20.0, s.pole(if nr == 2 { 25 } else { 0 }).y + NAGLOWEK_GRUPY + 1.0), None);
         }
     }
 

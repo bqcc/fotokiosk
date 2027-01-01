@@ -5,7 +5,11 @@ use async_channel::{Receiver, Sender};
 use gpui::{App, RenderImage, Window};
 use nosniki::Plik;
 use obraz::{Blad, Podglad};
-use rdzen::wybor::ZdjecieId;
+use rdzen::{
+    obrobka::Obrobka,
+    produkty::Kanal,
+    wybor::{ZdjecieId, oryginal},
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -104,11 +108,22 @@ pub struct Widok<'a> {
     pub ksztalty: Vec<ZdjecieId>,
 }
 
+/// Podgląd obrócony suwakiem albo odbity. GPUI rysuje obrazy tylko prosto, więc piksele
+/// przekładamy sami.
+struct Obrobiony {
+    zrodlo: Arc<RenderImage>,
+    obrobka: Obrobka,
+    bok: u32,
+    obraz: Arc<RenderImage>,
+}
+
 pub struct Podglady {
     wspolne: Arc<Wspolne>,
     sesja: u32,
     zegar: u64,
     gotowe: HashMap<ZdjecieId, Wpis>,
+    /// Tylko te, które teraz widać.
+    obrobione: HashMap<(ZdjecieId, Kanal), Obrobiony>,
     bajty: usize,
     bez_miniatury: HashSet<ZdjecieId>,
     uszkodzone: HashSet<ZdjecieId>,
@@ -130,6 +145,7 @@ impl Podglady {
             sesja: 0,
             zegar: 0,
             gotowe: HashMap::new(),
+            obrobione: HashMap::new(),
             bajty: 0,
             bez_miniatury: HashSet::new(),
             uszkodzone: HashSet::new(),
@@ -146,6 +162,9 @@ impl Podglady {
         for (_, wpis) in self.gotowe.drain() {
             cx.drop_image(wpis.obraz, Some(window));
         }
+        for (_, stary) in self.obrobione.drain() {
+            cx.drop_image(stary.obraz, Some(window));
+        }
         self.bajty = 0;
         self.bez_miniatury.clear();
         self.uszkodzone.clear();
@@ -159,6 +178,46 @@ impl Podglady {
 
     pub fn daj(&self, id: ZdjecieId) -> Option<&Wpis> {
         self.gotowe.get(&id)
+    }
+
+    pub fn obrobiony(&self, id: ZdjecieId, kanal: Kanal) -> Option<&Arc<RenderImage>> {
+        self.obrobione.get(&(id, kanal)).map(|o| &o.obraz)
+    }
+
+    /// Raz na klatkę: przygotowuje obrócone i odbite zdjęcia, które zaraz będą narysowane, i
+    /// zapomina resztę. Ostatnia liczba to dłuższy bok w pikselach ekranu.
+    pub fn obrob(&mut self, widoczne: &[(ZdjecieId, Kanal, Obrobka, u32)], window: &mut Window, cx: &mut App) {
+        let mut stare = std::mem::take(&mut self.obrobione);
+        for &(id, kanal, obrobka, bok) in widoczne {
+            let klucz = (id, kanal);
+            let Some(zrodlo) = self.gotowe.get(&oryginal(id)).map(|w| &w.obraz) else { continue };
+            let pasuje = |o: &Obrobiony| {
+                let wystarczy = obrobka.kat == 0.0 || o.bok + o.bok / 12 >= bok;
+                Arc::ptr_eq(&o.zrodlo, zrodlo) && o.obrobka == obrobka && wystarczy
+            };
+            // To samo zdjęcie może być na liście i w otwartym oknie.
+            if self.obrobione.get(&klucz).is_some_and(pasuje) {
+                continue;
+            }
+            if let Some(gotowy) = stare.remove(&klucz) {
+                if pasuje(&gotowy) {
+                    self.obrobione.insert(klucz, gotowy);
+                    continue;
+                }
+                cx.drop_image(gotowy.obraz, Some(window));
+            }
+            let rozmiar = zrodlo.size(0);
+            let Some(piksele) = zrodlo.as_bytes(0) else { continue };
+            let rozmiar = (rozmiar.width.0 as u32, rozmiar.height.0 as u32);
+            let (szer, wys, bgra) = obraz::obrobiony(piksele, rozmiar, obrobka, bok);
+            let nowy = Obrobiony { zrodlo: zrodlo.clone(), obrobka, bok, obraz: do_rysowania(szer, wys, bgra) };
+            if let Some(mniejszy) = self.obrobione.insert(klucz, nowy) {
+                cx.drop_image(mniejszy.obraz, Some(window));
+            }
+        }
+        for (_, zbedny) in stare {
+            cx.drop_image(zbedny.obraz, Some(window));
+        }
     }
 
     pub fn uszkodzone(&self, id: ZdjecieId) -> bool {
@@ -426,15 +485,19 @@ fn wykonaj(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Option<Wpis>, Blad>>
 
 fn gotowy_wpis(p: Podglad, bok: u32) -> Wpis {
     let bajty = p.bgra.len();
-    // GPUI trzyma piksele jako BGRA, choć typ z biblioteki image nazywa się RGBA.
-    let piksele = image::RgbaImage::from_raw(p.szer, p.wys, p.bgra).expect("rozmiar bufora podglądu");
     Wpis {
-        obraz: Arc::new(RenderImage::new(vec![image::Frame::new(piksele)])),
+        obraz: do_rysowania(p.szer, p.wys, p.bgra),
         oryginal: p.oryginal,
         bok,
         bajty,
         uzyty: 0,
     }
+}
+
+fn do_rysowania(szer: u32, wys: u32, bgra: Vec<u8>) -> Arc<RenderImage> {
+    // GPUI trzyma piksele jako BGRA, choć typ z biblioteki image nazywa się RGBA.
+    let piksele = image::RgbaImage::from_raw(szer, wys, bgra).expect("rozmiar bufora podglądu");
+    Arc::new(RenderImage::new(vec![image::Frame::new(piksele)]))
 }
 
 #[cfg(test)]

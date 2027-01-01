@@ -3,16 +3,16 @@
 use crate::{
     czesci::Dotykane,
     dotyk::{Faza, Palec, teraz},
-    edycja::Edycja,
-    ekrany::zdjec,
+    edycja::{DoDruku, Edycja},
+    ekrany::{opis_nosnika, zdjec},
     filtr::Szkic,
     formaty::{Odbitki, WidokFormatow},
-    kafelki::OKLADKA,
+    kafelki::{NA_PASKU_POLE, OKLADKA},
     odlozone::{self, Odlozone, Zapisana},
     podglady::{Podglady, Widok, Wpis, Wynik},
     pomiar::Pomiar,
 };
-use gpui::{App, Bounds, Context, Pixels, SharedString, Window, point, px};
+use gpui::{App, Bounds, Context, Pixels, RenderImage, SharedString, Window, point, px};
 use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
 use rdzen::{
     Prostokat,
@@ -23,6 +23,7 @@ use rdzen::{
     kadr::{Kadr, Uchwyt},
     klawiatura::{Klawiatura, Uklad},
     kolejnosc::{Kolejnosc, Wedlug},
+    obrobka::{NAJWIEKSZY_KAT, Obrobka, kat_z_suwaka},
     produkty::{Kanal, Produkt},
     siatka::{self, NIEZNANA_PROPORCJA, Narzedzie, Siatka, WIELKOSC_NA_START, WIELKOSCI},
     sprawdzanie::Usuniete,
@@ -34,6 +35,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -48,9 +50,17 @@ pub const SUWAK: f32 = 64.0;
 pub const UCHWYT_SUWAKA: f32 = 120.0;
 /// Odstęp suwaka od górnej i dolnej krawędzi listy.
 pub const BRZEG_SUWAKA: f32 = 8.0;
-/// Odstęp zdjęcia od brzegów pełnego ekranu. Mieszczą się w nim uchwyty ramki, a palec może
+/// Odstęp zdjęcia od boków pełnego ekranu. Mieszczą się w nim uchwyty ramki, a palec może
 /// zacząć ruch trochę poza zdjęciem.
 const BRZEG_POWIEKSZENIA: f32 = 44.0;
+/// Podziałka do obracania na dole pełnego ekranu i szerokość jednego stopnia na niej.
+pub const PODZIALKA: f32 = 128.0;
+pub const STOPIEN: f32 = 14.0;
+/// Odstęp zdjęcia od paska u góry pełnego ekranu i od podziałki.
+const ODSTEP_POD_GORA: f32 = 20.0;
+const ODSTEP_NAD_PODZIALKA: f32 = 28.0;
+/// Większego podglądu nie robimy, choćby na odbitce miał być sam mały kawałek zdjęcia.
+const NAJWIEKSZY_PODGLAD: f32 = 2600.0;
 /// Powyżej tej prędkości (piksele na sekundę) nie widać szczegółów, wystarczą miniatury.
 const SZYBKO: f32 = 2500.0;
 /// Tyle sekund lista podjeżdża do dotkniętego zdjęcia.
@@ -86,10 +96,16 @@ pub enum Okno {
     Sztuki,
     /// Menu pod trzema kropkami aktywnego zdjęcia.
     Opcje,
+    /// To samo na pełnym ekranie, z dodatkowymi zmianami zdjęcia.
+    OpcjeEdycji,
+    /// Klient zamyka pełny ekran, a coś na nim zmienił.
+    ZapisacZmiany,
     /// Zmiany wszystkich zaznaczonych zdjęć naraz.
     Edycja,
     /// Wybór innego formatu dla zaznaczonych zdjęć.
     InnyFormat,
+    /// „Drukuj wszystkie” przy miesiącu albo folderze: potwierdzenie i liczba sztuk.
+    DrukujWszystkie,
     CzyZakonczyc,
     Podsumowanie,
     /// Włożono inny nośnik w trakcie zlecenia.
@@ -121,14 +137,18 @@ pub enum SztukiDla {
     Zaznaczonych,
     /// Zaznaczonych, ale dopiero w formacie, który klient dla nich wybiera.
     InnegoFormatu,
+    /// Całego miesiąca albo folderu.
+    Wszystkich,
 }
 
-/// Zdjęcia z jednego miesiąca albo na jednym papierze.
+/// Zdjęcia z jednego miesiąca, z otwartego folderu albo na jednym papierze.
 pub struct Grupa {
-    /// Miejsce pierwszego z nich na liście.
-    od: usize,
+    /// Ich miejsca na liście.
+    miejsca: Range<usize>,
     pub nazwa: SharedString,
     pub zdjecia: SharedString,
+    /// Obok nazwy jest „Drukuj wszystkie”.
+    pub drukuj: bool,
 }
 
 /// Lista w drodze do dotkniętego zdjęcia: od kiedy, skąd, dokąd i gdzie jest teraz.
@@ -142,7 +162,12 @@ struct Podjazd {
 /// Gdzie na ekranie leży zdjęcie.
 #[derive(Clone, Copy)]
 pub struct Miejsce {
+    /// Zdjęcie ułożone prosto. Kadr to jego ułamki, także wtedy, gdy klient je obrócił.
     pub obraz: Prostokat,
+    /// Tyle zajmuje razem z obrotem.
+    pub calosc: Prostokat,
+    /// Tę część widać. Przy pełnym kadrze może to być sam kawałek zdjęcia.
+    pub widac: Prostokat,
     /// Odbitka z białymi paskami, gdy zdjęcie ma być na niej całe.
     pub kartka: Option<Prostokat>,
 }
@@ -247,6 +272,7 @@ pub struct Kiosk {
     /// `Some`: tryb zaznaczania. Dotknięcie zdjęcia zaznacza je do edycji, a nie do druku.
     pub zaznaczenie: Option<Zaznaczenie>,
     pub edycja: Edycja,
+    pub do_druku: DoDruku,
     pub klawiatura: Klawiatura,
     pub sztuki_dla: SztukiDla,
 
@@ -272,6 +298,14 @@ pub struct Kiosk {
     pub pole_listy: Rc<Cell<Bounds<Pixels>>>,
     /// Miejsce na zdjęcie powiększone na cały ekran.
     pub pole_powiekszenia: Rc<Cell<Bounds<Pixels>>>,
+    /// Trzy kropki na pełnym ekranie. Przy nich otwiera się menu.
+    pub pole_kropek: Rc<Cell<Bounds<Pixels>>>,
+    /// Zamówienie zdjęcia sprzed wejścia na pełny ekran. Wraca, gdy klient porzuci zmiany.
+    przed_powiekszeniem: Option<Pozycja>,
+    /// Przy pełnym kadrze widać całe zdjęcie i ramkę bez proporcji zamiast gotowej odbitki.
+    przycinanie: bool,
+    /// Kąt pod palcem przed zaokrągleniem. Bez niego wolny ruch podziałką nic by nie zmieniał.
+    kat_pod_palcem: Option<f32>,
 
     /// `None`: wersja próbna, kiosk nie ma jeszcze konta ani numeracji zleceń.
     pub wysylka: Option<Arc<Wysylka>>,
@@ -340,6 +374,7 @@ impl Kiosk {
             aktywne: None,
             zaznaczenie: None,
             edycja: Edycja::default(),
+            do_druku: DoDruku::default(),
             klawiatura: Klawiatura::nowa(Uklad::Cyfry, "", 0),
             sztuki_dla: SztukiDla::Aktywnego,
             gesty: Gesty::default(),
@@ -357,6 +392,10 @@ impl Kiosk {
             nowe_proporcje: None,
             pole_listy: Rc::default(),
             pole_powiekszenia: Rc::default(),
+            pole_kropek: Rc::default(),
+            przed_powiekszeniem: None,
+            przycinanie: false,
+            kat_pod_palcem: None,
             wysylka: wysylka.map(Arc::new),
             przerwij_wysylke: Arc::default(),
             postep: (0, 0),
@@ -552,6 +591,9 @@ impl Kiosk {
         self.aktywne = None;
         self.zaznaczenie = None;
         self.edycja = Edycja::default();
+        self.do_druku = DoDruku::default();
+        self.przed_powiekszeniem = None;
+        self.przycinanie = false;
         self.zapomnij_palce();
         self.przewiniecie = 0.0;
         self.wielkosc = WIELKOSC_NA_START;
@@ -561,6 +603,7 @@ impl Kiosk {
     pub fn zapomnij_palce(&mut self) {
         self.gesty = Gesty::default();
         self.palce_listy.clear();
+        self.kat_pod_palcem = None;
     }
 
     pub fn przejdz(&mut self, ekran: Ekran, cx: &mut Context<Self>) {
@@ -622,6 +665,7 @@ impl Kiosk {
                 odbitka: obraz::Odbitka { dluzszy, krotszy, jakosc: produkt.jakosc_jpg },
                 sztuki: p.sztuki,
                 kadr: p.kadrowanie(),
+                obrobka: p.obrobka,
             })
         };
         let mut pozycje: Vec<_> = self.wybor.pozycje().collect();
@@ -708,7 +752,7 @@ impl Kiosk {
 
     // ---- pytania i odkładanie zlecenia
 
-    /// Lewy przycisk okna: nic się nie zmienia.
+    /// Lewy przycisk okna. Zamówienie zostaje takie, jakie było, zanim okno zapytało.
     pub fn okno_zostan(&mut self, cx: &mut Context<Self>) {
         match self.okno.take() {
             // Okno zniknie, gdy wątek naprawdę skończy. Mógł już zdążyć zapisać zlecenie.
@@ -727,8 +771,16 @@ impl Kiosk {
             Some(Okno::Sztuki) => self.okno = self.okno_przed_sztukami(),
             Some(Okno::Edycja) => self.porzuc_edycje(),
             Some(Okno::InnyFormat) => self.okno = Some(Okno::Edycja),
+            Some(Okno::ZapisacZmiany) => self.porzuc_powiekszenie(cx),
             Some(
-                Okno::Filtr | Okno::Kolejnosc | Okno::Opcje | Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane,
+                Okno::Filtr
+                | Okno::Kolejnosc
+                | Okno::Opcje
+                | Okno::OpcjeEdycji
+                | Okno::DrukujWszystkie
+                | Okno::CzyZakonczyc
+                | Okno::Podsumowanie
+                | Okno::Wyslane,
             )
             | None => {}
         }
@@ -742,6 +794,7 @@ impl Kiosk {
             Some(Okno::Sztuki) => self.zatwierdz_sztuki(),
             Some(Okno::Edycja) => self.zatwierdz_edycje(),
             Some(Okno::InnyFormat) => self.zmien_format_zaznaczonych(),
+            Some(Okno::DrukujWszystkie) => self.drukuj_wszystkie(),
             Some(Okno::NieWyslano) if !self.zle_zdjecia().is_empty() => self.usun_zle_zdjecia(),
             Some(Okno::Podsumowanie | Okno::NieWyslano) if let Some(wysylka) = self.wysylka.clone() => {
                 self.wyslij(wysylka);
@@ -755,7 +808,8 @@ impl Kiosk {
                 }
             }
             Some(Okno::Przywrocic) => self.przywroc(),
-            Some(Okno::Kolejnosc | Okno::Opcje | Okno::Wysylanie | Okno::NieWyslano) | None => {}
+            Some(Okno::ZapisacZmiany) => self.zapisz_powiekszenie(cx),
+            Some(Okno::Kolejnosc | Okno::Opcje | Okno::OpcjeEdycji | Okno::Wysylanie | Okno::NieWyslano) | None => {}
         }
         cx.notify();
     }
@@ -859,7 +913,7 @@ impl Kiosk {
             znana => znana,
         };
         let proporcje: Vec<_> = self.kolejnosc.iter().map(proporcja).collect();
-        let grupy: Vec<_> = self.grupy.iter().map(|g| g.od).collect();
+        let grupy: Vec<_> = self.grupy.iter().map(|g| g.miejsca.start).collect();
         self.siatka_dla = (self.szerokosc_listy(), self.wysokosc_listy());
         self.kafle = Kafle::nowe(self.zawartosc.foldery.len(), self.siatka_dla.0);
         self.siatka = self.siatka.odswiezona(
@@ -956,16 +1010,46 @@ impl Kiosk {
             self.kolejnosc = self.kolejnosc.iter().flat_map(z_kopiami).collect();
         }
         self.grupy.clear();
+        let w_folderze = self.przegladanie == Przegladanie::Foldery;
+        let grupa = |miejsca: Range<usize>, nazwa: String, drukuj| {
+            let ile = self.kolejnosc[miejsca.clone()].iter().filter(|&&id| numer_kopii(id) == 0).count();
+            Grupa { miejsca, nazwa: nazwa.into(), zdjecia: zdjec(ile).into(), drukuj }
+        };
+        let mut grupy = Vec::new();
+        // Folder drukuje się cały, więc przycisk ma tylko jego nazwa, a nie miesiące pod nią.
+        if w_folderze && !self.kolejnosc.is_empty() {
+            grupy.push(grupa(0..self.kolejnosc.len(), self.nazwa_otwartego(), true));
+        }
         if kolejnosc.wedlug == Wedlug::Data {
             let miesiac = |&id: &ZdjecieId| self.dni[plik(id)].map(daty::miesiac);
             let mut od = 0;
-            for grupa in self.kolejnosc.chunk_by(|a, b| miesiac(a) == miesiac(b)) {
-                let nazwa = miesiac(&grupa[0]).map_or("Bez daty".into(), daty::nazwa_miesiaca);
-                let ile = grupa.iter().filter(|&&id| numer_kopii(id) == 0).count();
-                self.grupy.push(Grupa { od, nazwa: nazwa.into(), zdjecia: zdjec(ile).into() });
-                od += grupa.len();
+            for zdjecia in self.kolejnosc.chunk_by(|a, b| miesiac(a) == miesiac(b)) {
+                let nazwa = miesiac(&zdjecia[0]).map_or("Bez daty".into(), daty::nazwa_miesiaca);
+                grupy.push(grupa(od..od + zdjecia.len(), nazwa, !w_folderze));
+                od += zdjecia.len();
             }
         }
+        self.grupy = grupy;
+    }
+
+    /// Folder, który klient ogląda. Na samej górze to nośnik.
+    pub fn nazwa_otwartego(&self) -> String {
+        match (self.otwarty.last(), &self.nosnik) {
+            (Some(folder), _) => folder.to_string_lossy().into_owned(),
+            (None, Some(nosnik)) => opis_nosnika(nosnik).0,
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Czy przy nazwie grupy widać „Drukuj wszystkie”. Przy zaznaczaniu dotknięcia robią co innego.
+    pub fn mozna_drukowac(&self, nr: usize) -> bool {
+        self.zaznaczenie.is_none() && self.grupy.get(nr).is_some_and(|g| g.drukuj)
+    }
+
+    /// Wszystkie zdjęcia grupy, które da się wydrukować. Kopie klient zamawia osobno.
+    fn zdjecia_grupy(&self, nr: usize) -> Vec<ZdjecieId> {
+        let mozna = |id: &ZdjecieId| numer_kopii(*id) == 0 && !self.uszkodzone(*id);
+        self.kolejnosc[self.grupy[nr].miejsca.clone()].iter().copied().filter(mozna).collect()
     }
 
     /// Lista do sprawdzania: każda zamówiona odbitka osobno, papier po papierze, w środku w tej
@@ -986,8 +1070,9 @@ impl Kiosk {
                 (&p.sciezka, p.zmieniony, p.rozmiar)
             });
             if widac.len() > 1 {
+                let (od, ile) = (self.kolejnosc.len(), zdjecia.len());
                 let nazwa = self.produkt(kanal).nazwa().into();
-                self.grupy.push(Grupa { od: self.kolejnosc.len(), nazwa, zdjecia: zdjec(zdjecia.len()).into() });
+                self.grupy.push(Grupa { miejsca: od..od + ile, nazwa, zdjecia: zdjec(ile).into(), drukuj: false });
             }
             self.papiery.resize(self.papiery.len() + zdjecia.len(), kanal);
             self.kolejnosc.extend(zdjecia);
@@ -1228,11 +1313,17 @@ impl Kiosk {
     /// i przy pełnym kadrze, w którym nic nie odpada.
     pub fn kadr(&self, id: ZdjecieId, kanal: Kanal) -> Option<(Kadr, bool)> {
         let pozycja = self.wybor.pozycja(id, kanal).filter(|p| !p.pelny)?;
-        if let Some(kadr) = pozycja.kadr {
-            return Some((kadr, true));
-        }
-        let zdjecie = self.proporcja(id)?;
-        Some((Kadr::domyslny(zdjecie, pozycja.odbitka(self.produkt(kanal), zdjecie)), false))
+        Some(pozycja.ramka(self.produkt(kanal), self.proporcja(id)?))
+    }
+
+    /// Zdjęcie takie, jakie widzi klient, po odbiciach i obrocie, i jego szerokość / wysokość.
+    pub fn widok_zdjecia(&self, id: ZdjecieId, kanal: Kanal) -> Option<(Arc<RenderImage>, f32)> {
+        let wpis = self.podglad(id)?;
+        let pozycja = self.wybor.pozycja(id, kanal).filter(|p| p.obrobka != Obrobka::default());
+        let Some(pozycja) = pozycja else { return Some((wpis.obraz.clone(), wpis.proporcja())) };
+        let granice = pozycja.obrot(wpis.proporcja()).granice();
+        let obraz = self.podglady.obrobiony(id, kanal)?.clone();
+        Some((obraz, granice.szer * wpis.proporcja() / granice.wys))
     }
 
     pub fn podglad(&self, id: ZdjecieId) -> Option<&Wpis> {
@@ -1255,12 +1346,45 @@ impl Kiosk {
 
     /// Wpisuje zdjęcie w podane pole. `None`, dopóki nie ma podglądu.
     pub fn miejsce_w_polu(&self, id: ZdjecieId, kanal: Kanal, pole: Prostokat) -> Option<Miejsce> {
+        let pelny = self.wybor.pozycja(id, kanal).filter(|p| p.pelny);
+        let Some(pozycja) = pelny else { return self.cale_w_polu(id, kanal, pole) };
         let proporcja = self.proporcja(id)?;
-        let Some(pozycja) = self.wybor.pozycja(id, kanal).filter(|p| p.pelny) else {
-            return Some(Miejsce { obraz: siatka::obraz_w_polu(pole, proporcja), kartka: None });
+        let kartka = siatka::obraz_w_polu(pole, pozycja.kartka(self.produkt(kanal), proporcja));
+        let (tresc, granice) = (pozycja.tresc(proporcja), pozycja.obrot(proporcja).granice());
+        let widac = kartka.wpisz(tresc.szer * proporcja / tresc.wys);
+        let obraz = siatka::zdjecie_pod_ramka(widac, tresc);
+        let calosc = if tresc == granice { widac } else { siatka::ramka_na_ekranie(obraz, granice) };
+        Some(Miejsce { obraz, calosc, widac, kartka: Some(kartka) })
+    }
+
+    /// Całe zdjęcie razem z rogami, które wystają po obrocie. Bez białej kartki.
+    fn cale_w_polu(&self, id: ZdjecieId, kanal: Kanal, pole: Prostokat) -> Option<Miejsce> {
+        let proporcja = self.proporcja(id)?;
+        let pozycja = self.wybor.pozycja(id, kanal).filter(|p| p.obrobka.kat != 0.0);
+        let Some(pozycja) = pozycja else {
+            let obraz = siatka::obraz_w_polu(pole, proporcja);
+            return Some(Miejsce { obraz, calosc: obraz, widac: obraz, kartka: None });
         };
-        let kartka = siatka::obraz_w_polu(pole, pozycja.odbitka(self.produkt(kanal), proporcja));
-        Some(Miejsce { obraz: kartka.wpisz(proporcja), kartka: Some(kartka) })
+        let granice = pozycja.obrot(proporcja).granice();
+        let calosc = siatka::obraz_w_polu(pole, granice.szer * proporcja / granice.wys);
+        Some(Miejsce { obraz: siatka::zdjecie_pod_ramka(calosc, granice), calosc, widac: calosc, kartka: None })
+    }
+
+    /// Dłuższy bok podglądu, z którego narysujemy to zdjęcie, w pikselach ekranu.
+    fn bok_podgladu(obraz: Prostokat, skala: f32) -> u32 {
+        (obraz.szer.max(obraz.wys) * skala).min(NAJWIEKSZY_PODGLAD) as u32
+    }
+
+    /// Obrócone i odbite zdjęcia, które zaraz będą narysowane w podanych polach.
+    fn obrob(&mut self, pola: &[(ZdjecieId, Kanal, Prostokat)], window: &mut Window, cx: &mut Context<Self>) {
+        let skala = window.scale_factor();
+        let potrzebne = pola.iter().filter_map(|&(id, kanal, pole)| {
+            let obrobka = self.wybor.pozycja(id, kanal)?.obrobka;
+            let miejsce = if self.ekran == Ekran::Powiekszenie { self.miejsce_powiekszenia(id) } else { self.miejsce_w_polu(id, kanal, pole) };
+            (obrobka != Obrobka::default()).then_some((id, kanal, obrobka, Self::bok_podgladu(miejsce?.calosc, skala)))
+        });
+        let potrzebne: Vec<_> = potrzebne.collect();
+        self.podglady.obrob(&potrzebne, window, cx);
     }
 
     // ---- aktywne zdjęcie i jego narzędzia
@@ -1295,17 +1419,29 @@ impl Kiosk {
             }
             Narzedzie::PelnyEkran => {
                 self.ekran = Ekran::Powiekszenie;
+                self.przed_powiekszeniem = przed;
+                self.przycinanie = false;
                 self.zapomnij_palce();
             }
             Narzedzie::Obroc => {
                 // Bez podglądu nie widać ramki, więc nie ma czego przestawiać.
                 if let Some(zdjecie) = self.proporcja(id) {
-                    let produkt = self.produkt(kanal).clone();
-                    self.wybor.przestaw_ramke(id, &produkt, zdjecie);
+                    if self.przycina() {
+                        self.wybor.poloz_swobodny(id, kanal, zdjecie);
+                    } else {
+                        let produkt = self.produkt(kanal).clone();
+                        self.wybor.przestaw_ramke(id, &produkt, zdjecie);
+                    }
                 }
             }
-            Narzedzie::PelnyKadr => self.wybor.przelacz_pelny(id, kanal),
-            Narzedzie::Reset => self.wybor.zresetuj_kadr(id, kanal),
+            Narzedzie::PelnyKadr => {
+                self.przycinanie = false;
+                self.wybor.przelacz_pelny(id, kanal);
+            }
+            Narzedzie::Reset => {
+                self.przycinanie = false;
+                self.wybor.zresetuj_kadr(id, kanal);
+            }
             Narzedzie::Opcje => self.okno = Some(Okno::Opcje),
         }
         self.po_zmianie_sztuk(id, przed);
@@ -1367,6 +1503,7 @@ impl Kiosk {
             SztukiDla::Aktywnego => None,
             SztukiDla::Zaznaczonych => Some(Okno::Edycja),
             SztukiDla::InnegoFormatu => Some(Okno::InnyFormat),
+            SztukiDla::Wszystkich => Some(Okno::DrukujWszystkie),
         }
     }
 
@@ -1383,6 +1520,7 @@ impl Kiosk {
             }
             SztukiDla::Zaznaczonych => self.zmien_zaznaczone(Zmiana::Sztuki(sztuki)),
             SztukiDla::InnegoFormatu => self.edycja.inny.sztuki = Some(sztuki.max(1)),
+            SztukiDla::Wszystkich => self.do_druku.sztuki = sztuki.max(1),
         }
     }
 
@@ -1422,7 +1560,8 @@ impl Kiosk {
 
     fn przesun_ramke(&mut self, id: ZdjecieId, miejsce: Option<Miejsce>, uchwyt: Uchwyt, dx: f32, dy: f32) {
         if let Some((Miejsce { obraz, .. }, (kadr, _))) = miejsce.zip(self.kadr(id, self.kanal())) {
-            let nowy = kadr.przeciagnij(uchwyt, dx / obraz.szer, dy / obraz.wys);
+            let Some(o) = self.pozycja(id).zip(self.proporcja(id)).map(|(p, zdjecie)| p.obrot(zdjecie)) else { return };
+            let nowy = kadr.przeciagnij_na_obroconym(uchwyt, dx / obraz.szer, dy / obraz.wys, &o);
             // Ramka przy krawędzi mogła ani drgnąć. Wtedy nadal wysyłamy całe zdjęcie.
             if nowy != kadr {
                 self.wybor.ustaw_kadr(id, self.kanal(), nowy);
@@ -1432,46 +1571,133 @@ impl Kiosk {
 
     // ---- pełny ekran
 
-    /// Miejsce na powiększone zdjęcie, liczone od rogu pola.
+    /// Miejsce na powiększone zdjęcie, liczone od rogu pola. Pod nim leży podziałka.
     fn pole_na_powiekszenie(&self) -> Prostokat {
         let pole = self.pole_powiekszenia.get().size;
-        let bok = |b: Pixels| (f32::from(b) - 2.0 * BRZEG_POWIEKSZENIA).max(1.0);
-        Prostokat { x: BRZEG_POWIEKSZENIA, y: BRZEG_POWIEKSZENIA, szer: bok(pole.width), wys: bok(pole.height) }
+        let (x, y) = (BRZEG_POWIEKSZENIA, ODSTEP_POD_GORA);
+        let wys = f32::from(pole.height) - PODZIALKA - y - ODSTEP_NAD_PODZIALKA;
+        Prostokat { x, y, szer: (f32::from(pole.width) - 2.0 * x).max(1.0), wys: wys.max(1.0) }
     }
 
     pub fn miejsce_powiekszenia(&self, id: ZdjecieId) -> Option<Miejsce> {
-        self.miejsce_w_polu(id, self.kanal(), self.pole_na_powiekszenie())
+        let (kanal, pole) = (self.kanal(), self.pole_na_powiekszenie());
+        if self.przycina() { self.cale_w_polu(id, kanal, pole) } else { self.miejsce_w_polu(id, kanal, pole) }
+    }
+
+    /// Klient ustawia ramkę bez proporcji papieru.
+    pub fn przycina(&self) -> bool {
+        self.przycinanie && self.ekran == Ekran::Powiekszenie && self.aktywne().and_then(|id| self.pozycja(id)).is_some_and(|p| p.pelny)
+    }
+
+    pub fn przelacz_przycinanie(&mut self, cx: &mut Context<Self>) {
+        self.przycinanie = !self.przycinanie;
+        self.zapomnij_palce();
+        cx.notify();
+    }
+
+    /// Ramka na pełnym ekranie. Ta bez proporcji jest zawsze decyzją klienta.
+    pub fn kadr_powiekszenia(&self, id: ZdjecieId) -> Option<(Kadr, bool)> {
+        if self.przycina() {
+            return Some((self.pozycja(id)?.tresc(self.proporcja(id)?), true));
+        }
+        self.kadr(id, self.kanal())
     }
 
     fn cel_powiekszenia(&self, x: f32, y: f32) -> Cel {
-        let ramka = self.aktywne().and_then(|id| {
-            let (miejsce, (kadr, _)) = self.miejsce_powiekszenia(id).zip(self.kadr(id, self.kanal()))?;
-            siatka::uchwyt(miejsce.obraz, kadr, x, y)
-        });
+        let Some(id) = self.aktywne().filter(|&id| self.proporcja(id).is_some()) else { return Cel::Tlo };
+        if y > f32::from(self.pole_powiekszenia.get().size.height) - PODZIALKA {
+            return Cel::Podzialka;
+        }
+        let uchwyt = if self.przycina() { siatka::uchwyt_dowolny } else { siatka::uchwyt };
+        let gdzie = self.miejsce_powiekszenia(id).zip(self.kadr_powiekszenia(id));
+        let ramka = gdzie.and_then(|(m, (kadr, _))| uchwyt(m.obraz, m.calosc, kadr, x, y));
         // Na tym ekranie jest jedno zdjęcie, więc jego numer na liście nic nie znaczy.
         if ramka.is_some() { Cel::Zdjecie { nr: 0, aktywne: true, ramka } } else { Cel::Tlo }
     }
 
     fn gest_na_powiekszeniu(&mut self, skutki: Vec<Skutek>) {
         for s in skutki {
-            if let Skutek::Ramka { uchwyt, dx, dy, .. } = s
-                && let Some(id) = self.aktywne()
-            {
-                self.przesun_ramke(id, self.miejsce_powiekszenia(id), uchwyt, dx, dy);
+            let Some(id) = self.aktywne() else { break };
+            match s {
+                Skutek::Ramka { uchwyt, dx, dy, .. } if self.przycina() => self.przytnij(id, uchwyt, dx, dy),
+                Skutek::Ramka { uchwyt, dx, dy, .. } => {
+                    self.przesun_ramke(id, self.miejsce_powiekszenia(id), uchwyt, dx, dy);
+                }
+                Skutek::Podzialka(dx) => self.obroc_suwakiem(id, dx),
+                _ => {}
             }
+        }
+        if !self.gesty.obraca() {
+            self.kat_pod_palcem = None;
         }
         // Nie ma tu czego przewijać.
         self.gesty.zatrzymaj_rozped();
+    }
+
+    fn przytnij(&mut self, id: ZdjecieId, uchwyt: Uchwyt, dx: f32, dy: f32) {
+        let Some((miejsce, zdjecie)) = self.miejsce_powiekszenia(id).zip(self.proporcja(id)) else { return };
+        let Some(p) = self.pozycja(id) else { return };
+        let granice = p.obrot(zdjecie).granice();
+        let (dx, dy) = (dx / miejsce.obraz.szer, dy / miejsce.obraz.wys);
+        let nowy = p.tresc(zdjecie).przeciagnij_dowolnie(uchwyt, dx, dy, granice);
+        // Ramka wokół całego zdjęcia to znowu „klient niczego nie przyciął”.
+        self.wybor.ustaw_swobodny(id, self.kanal(), (!nowy.prawie(granice)).then_some(nowy));
+    }
+
+    /// Podziałka jedzie za palcem, więc w lewo kąt rośnie, a zdjęcie obraca się w prawo.
+    fn obroc_suwakiem(&mut self, id: ZdjecieId, dx: f32) {
+        let Some((teraz, zdjecie)) = self.pozycja(id).map(|p| p.obrobka.kat).zip(self.proporcja(id)) else { return };
+        let dokladnie = self.kat_pod_palcem.unwrap_or(teraz) - dx / STOPIEN;
+        let dokladnie = dokladnie.clamp(-NAJWIEKSZY_KAT, NAJWIEKSZY_KAT);
+        self.kat_pod_palcem = Some(dokladnie);
+        let kat = kat_z_suwaka(dokladnie);
+        if kat != teraz {
+            self.wybor.ustaw_kat(id, self.kanal(), kat, zdjecie);
+        }
+    }
+
+    pub fn odbij_aktywne(&mut self, poziomo: bool, cx: &mut Context<Self>) {
+        self.okno = None;
+        if let Some(id) = self.aktywne() {
+            self.wybor.odbij(id, self.kanal(), poziomo);
+        }
+        cx.notify();
+    }
+
+    /// Krzyżyk w rogu. Pyta tylko wtedy, gdy jest o co.
+    pub fn zamknij_powiekszenie(&mut self, cx: &mut Context<Self>) {
+        let teraz = self.aktywne().and_then(|id| self.pozycja(id));
+        let widac = |p: &Pozycja| (p.kadrowanie(), p.obrobka);
+        if teraz.map(widac) == self.przed_powiekszeniem.as_ref().map(widac) {
+            self.zapisz_powiekszenie(cx);
+        } else {
+            self.okno = Some(Okno::ZapisacZmiany);
+            cx.notify();
+        }
+    }
+
+    pub fn zapisz_powiekszenie(&mut self, cx: &mut Context<Self>) {
+        self.okno = None;
+        self.przed_powiekszeniem = None;
+        self.przycinanie = false;
+        self.przejdz(self.ekran_listy(), cx);
+    }
+
+    fn porzuc_powiekszenie(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, przed)) = self.aktywne().zip(self.przed_powiekszeniem) {
+            self.wybor.wstaw(id, self.kanal(), przed);
+        }
+        self.zapisz_powiekszenie(cx);
     }
 
     /// Raz na klatkę, przed rysowaniem pełnego ekranu.
     pub fn klatka_powiekszenia(&mut self, id: ZdjecieId, window: &mut Window, cx: &mut Context<Self>) {
         let pole = self.pole_na_powiekszenie();
         let obraz = self.miejsce_powiekszenia(id).map_or(pole, |m| m.obraz);
-        let bok = (obraz.szer.max(obraz.wys) * window.scale_factor()) as u32;
-        let widoczne = &[(oryginal(id), bok)];
+        let widoczne = &[(oryginal(id), Self::bok_podgladu(obraz, window.scale_factor()))];
         let widok = Widok { widoczne, zapas: &[], szybko: false, wolny: false, ksztalty: Vec::new() };
         self.podglady.zamow(widok, &self.zdjecia, window, cx);
+        self.obrob(&[(id, self.kanal(), pole)], window, cx);
     }
 
     // ---- lista i dotyk
@@ -1500,13 +1726,16 @@ impl Kiosk {
         if let Some(nr) = self.kafle.traf(x, y) {
             return Cel::Kafelek(nr);
         }
+        if let Some(nr) = self.siatka.traf_drukuj(x, y).filter(|&nr| self.mozna_drukowac(nr)) {
+            return Cel::DrukujWszystkie(nr);
+        }
         let Some(nr) = self.siatka.traf(x, y) else { return Cel::Tlo };
         if self.zaznaczenie.is_some() {
             return Cel::Zaznaczane(nr);
         }
         let (id, kanal) = (self.kolejnosc[nr], self.kanal_miejsca(nr));
         let ramka = self.miejsce_obrazu(nr).zip(self.kadr(id, kanal));
-        let ramka = ramka.and_then(|(miejsce, (kadr, _))| siatka::uchwyt(miejsce.obraz, kadr, x, y));
+        let ramka = ramka.and_then(|(miejsce, (kadr, _))| siatka::uchwyt(miejsce.obraz, miejsce.calosc, kadr, x, y));
         Cel::Zdjecie { nr, aktywne: self.aktywne() == Some(id) && kanal == self.kanal(), ramka }
     }
 
@@ -1518,7 +1747,7 @@ impl Kiosk {
             return Some(Cel::Przycisk { nr, co });
         }
         let (miejsce, (kadr, _)) = self.miejsce_obrazu(nr).zip(self.kadr(self.kolejnosc[nr], self.kanal()))?;
-        let ramka = siatka::rog(miejsce.obraz, kadr, x, y)?;
+        let ramka = siatka::rog(miejsce.obraz, miejsce.calosc, kadr, x, y)?;
         Some(Cel::Zdjecie { nr, aktywne: true, ramka: Some(ramka) })
     }
 
@@ -1637,14 +1866,17 @@ impl Kiosk {
                         self.ustaw_wielkosc(nowa, Some((x, y)));
                     }
                 }
+                // Podziałka jest tylko na pełnym ekranie.
+                Skutek::Podzialka(_) => {}
             }
         }
     }
 
     fn stukniecie(&mut self, cel: Cel) {
         match cel {
-            Cel::Tlo | Cel::Suwak => self.aktywne = None,
+            Cel::Tlo | Cel::Suwak | Cel::Podzialka => self.aktywne = None,
             Cel::Kafelek(nr) => self.otworz_folder(nr),
+            Cel::DrukujWszystkie(nr) => self.zapytaj_o_druk(self.zdjecia_grupy(nr), self.grupy[nr].nazwa.clone()),
             // Drugie stuknięcie chowa narzędzia. Zdjęcie zostaje w zamówieniu: stuknięcie nigdy
             // nie kasuje wyboru ani kadru.
             Cel::Zdjecie { aktywne: true, .. } => self.aktywne = None,
@@ -1752,12 +1984,15 @@ impl Kiosk {
         let wczesniej = self.siatka.widoczne((self.przewiniecie - wysokosc).max(0.0), wysokosc);
         let skala = window.scale_factor();
         let potrzebne = |i: usize| {
-            let (pole, id) = (self.siatka.pole(i), self.kolejnosc[i]);
+            let (pole, id, kanal) = (self.siatka.pole(i), self.kolejnosc[i], self.kanal_miejsca(i));
+            let kawalek = self.wybor.pozycja(id, kanal).is_some_and(|p| p.pelny && p.swobodny.is_some());
             let obraz = match self.proporcje[plik(id)] {
                 0.0 => pole,
+                // Kawałek zdjęcia wypełnia całą odbitkę, więc potrzebuje więcej szczegółów.
+                _ if kawalek => self.miejsce_obrazu(i).map_or(pole, |m| m.obraz),
                 znana => siatka::obraz_w_polu(pole, znana),
             };
-            (oryginal(id), (obraz.szer.max(obraz.wys) * skala) as u32)
+            (oryginal(id), Self::bok_podgladu(obraz, skala))
         };
         let ksztalty = widoczne.clone().chain(dalej.clone()).chain(wczesniej.clone()).map(|i| oryginal(self.kolejnosc[i]));
         let ksztalty = ksztalty.filter(|&id| self.proporcje[id as usize] == 0.0 && !self.uszkodzone(id)).collect();
@@ -1765,12 +2000,16 @@ impl Kiosk {
         let okladki = foldery.iter().map(|f| (f.okladka, (OKLADKA * skala) as u32));
         // Okno „Edytuj” pokazuje także zdjęcia, których nie ma teraz na liście.
         let w_oknie = if self.okno == Some(Okno::Edycja) { self.zdjecia_na_pasku() } else { Vec::new() };
-        let w_oknie = w_oknie.into_iter().map(|id| (oryginal(id), (OKLADKA * skala) as u32));
-        let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).chain(w_oknie).collect();
+        let na_pasku = w_oknie.iter().map(|&id| (oryginal(id), (OKLADKA * skala) as u32));
+        let na_ekranie: Vec<_> = okladki.chain(widoczne.clone().map(potrzebne)).chain(na_pasku).collect();
         let zapas: Vec<_> =
             dalej.chain(wczesniej).filter(|i| !widoczne.contains(i)).map(potrzebne).collect();
         let widok = Widok { widoczne: &na_ekranie, zapas: &zapas, szybko, wolny, ksztalty };
         self.podglady.zamow(widok, &self.zdjecia, window, cx);
+        let na_liscie = widoczne.clone().map(|i| (self.kolejnosc[i], self.kanal_miejsca(i), self.siatka.pole(i)));
+        let na_pasku = w_oknie.into_iter().map(|id| (id, self.kanal(), NA_PASKU_POLE));
+        let pola: Vec<_> = na_liscie.chain(na_pasku).collect();
+        self.obrob(&pola, window, cx);
         widoczne
     }
 

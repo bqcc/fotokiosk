@@ -125,7 +125,7 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | 1 | Start | „Podłącz telefon, pendrive lub kartę”. Przyciski: „Wybierz nośnik ręcznie”, „Popraw wysłane zlecenie” |
 | 2 | Format i papier | Od 1 do 4 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
-| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr i pełny kadr z białymi paskami. Później także obracanie ramki i powiększenie |
+| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr, obrót podziałką, odbicia, pełny kadr z białymi paskami i cięcie bez proporcji. Później także powiększenie |
 | 5 | Sprawdź zdjęcia | Tylko wybrane zdjęcia. Zakładki: wszystkie i każdy format osobno. Można poprawić, usunąć i cofnąć usunięcie |
 | 6 | Podsumowanie | Cena, liczba sztuk, ostrzeżenia o małej rozdzielczości, „Wyślij” |
 | 7 | Gotowe | Numer zlecenia, „Możesz odłączyć nośnik” |
@@ -134,7 +134,8 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 - **Tryb Łatwy** to przełącznik widoczny zawsze w tym samym miejscu. Zmienia rozmiar przycisków i napisów, ukrywa kadrowanie i szczegóły, pokazuje duży znacznik na całym zdjęciu. Wybór i wcześniejsze kadry zostają.
 - **Kolejność i foldery:** wszystkie zdjęcia albo przeglądanie folderów. W obu widokach sortowanie wg daty, nazwy albo rozmiaru pliku i zakres dat od–do. Wg daty zdjęcia są w grupach miesięcznych. Dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
 - **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Nad zdjęciem widać w chmurkach zamówienie w pozostałych formatach, np. „10x15 - 2”, najwyżej w dwóch liniach.
-- **Zaznaczanie wielu zdjęć** to osobny, zielony tryb. Zaznaczonym zdjęciom razem zmienia się liczbę sztuk, wybór do druku, ułożenie ramki, pełny kadr i format.
+- **Zaznaczanie wielu zdjęć** to osobny, zielony tryb. Zaznaczonym zdjęciom razem zmienia się liczbę sztuk, wybór do druku, ułożenie ramki, pełny kadr, odbicie i format.
+- **„Drukuj wszystkie”** wybiera naraz cały miesiąc albo otwarty folder, po pytaniu o zgodę i liczbę sztuk każdego zdjęcia.
 - **Klient nie podaje danych osobowych.** W polu nazwiska program wpisuje „Kiosk” i numer zlecenia. Własny tekst w tym polu przeszedł w zleceniu 655.
 
 ### Lista formatów
@@ -151,7 +152,7 @@ Wymiary pochodzą z milimetrów w `kanaly.csv`. Skala to 36,4 piksela na cm, z e
 
 Otwarty folder pokazuje najpierw podfoldery, potem swoje zdjęcia, jak w Eksploratorze Windows. Kafelek folderu ma nazwę, zdjęcie z jego wnętrza, liczbę zdjęć i liczbę wybranych, razem z podfolderami. Foldery bez zdjęć są pominięte.
 
-U góry jest ścieżka. Dotknięcie jej części przenosi do tego folderu, a „Folder wyżej” cofa o jeden. Długa ścieżka zachowuje początek i trzy ostatnie miejsca. Wybór zdjęć nie zależy od otwartego folderu.
+Otwarty folder i droga do niego są w kolumnie z zamówieniem, żeby nie zabierać miejsca zdjęciom. „Folder wyżej” cofa o jeden, „Początek” wraca na górę nośnika. Gdy kolumna jest schowana, nad zdjęciami stoi ścieżka: dotknięcie jej części przenosi do tego folderu, a długa zachowuje początek i trzy ostatnie miejsca. Wybór zdjęć nie zależy od otwartego folderu.
 
 ## 6. Przewijanie a kadrowanie
 
@@ -169,8 +170,13 @@ Sam kierunek ruchu by nie wystarczył: w poziomym zdjęciu 4:3 z telefonu na 10x
 | Stuknięcie w aktywne | chowa narzędzia i uchwyty ramki, zostaje liczba sztuk |
 | Przytrzymanie ok. 0,35 s na zaznaczonym zdjęciu, potem ruch | uaktywnia je i od razu przesuwa ramkę |
 | Przyciski − i + pod aktywnym zdjęciem | liczba sztuk, zero usuwa zaznaczenie. Stuknięcie w liczbę otwiera klawiaturę z cyframi |
-| „Pełny ekran”, „Obróć”, „Pełny kadr”, „Reset” | duże zdjęcie do dokładnego kadrowania, ramka kadru z poziomu na pion albo odwrotnie (zdjęcie się nie obraca), całe zdjęcie z białymi paskami, ramka znowu na środku i ułożona jak zdjęcie |
+| Strzałki (pełny ekran), „Obróć”, „Pełny kadr”, „Reset” | duże zdjęcie do dokładnej obróbki, ramka kadru z poziomu na pion albo odwrotnie (zdjęcie się nie obraca), całe zdjęcie z białymi paskami, zdjęcie bez żadnych zmian i z ramką na środku |
 | Trzy kropki pod aktywnym zdjęciem | menu z „Duplikuj”: to samo zdjęcie jeszcze raz, z osobnym kadrem i liczbą sztuk |
+| Pełny ekran: ruch po podziałce | obraca zdjęcie, do 45° w każdą stronę. Ramka zostaje w granicach zdjęcia, a w pełnym kadrze przybywa białego |
+| Pełny ekran: „Przytnij dowolnie” (przy pełnym kadrze) | ramka bez proporcji papieru, zmieniana za boki i rogi |
+| Pełny ekran: trzy kropki | odbicie w poziomie i w pionie |
+| Pełny ekran: X | zamyka. Gdy coś się zmieniło, pyta: zapisać czy porzucić |
+| „Drukuj wszystkie” przy nazwie miesiąca albo folderu | okno z pytaniem i liczbą sztuk |
 | Tryb zaznaczania: stuknięcie | zaznacza albo odznacza zdjęcie. Wybór do druku i ramka się nie zmieniają |
 | Tryb zaznaczania: przytrzymanie, potem stuknięcie w drugie | zaznacza wszystkie zdjęcia od pierwszego do drugiego. To samo robi „Od – do” |
 | Szczypanie dwoma palcami | wielkość podglądów. To samo robią przyciski |
@@ -185,7 +191,7 @@ Wyjątki od równej wielkości: panorama nie jest szersza od ekranu, a zdjęcie 
 
 Wielkość ma 7 stopni, od jednego zdjęcia na cały ekran do 7 poziomych obok siebie, na starcie 3 poziome albo 4 pionowe. Po zmianie wielkości na ekranie zostaje zdjęcie spod palców albo aktywne.
 
-**Kadr** zapisuję jako ułamki zdjęcia obróconego zgodnie z EXIF, tak jak moduł C#. Każdy format tego samego zdjęcia ma własny kadr, ułożenie ramki i liczbę sztuk. Oryginał na nośniku otwieram wyłącznie do odczytu.
+**Kadr** zapisuję jako ułamki zdjęcia obróconego zgodnie z EXIF, tak jak moduł C#. Obrót podziałką i odbicia są zapisane obok, jako kąt i dwa znaczniki. Każdy format tego samego zdjęcia ma własny kadr, obrót, odbicia, ułożenie ramki i liczbę sztuk. Oryginał na nośniku otwieram wyłącznie do odczytu.
 
 ## 7. Szybkość przy tysiącach zdjęć
 
@@ -259,7 +265,8 @@ Decyzja z 30.12.2026, działa od etapu 2:
 
 Kolejność jak w sprawdzonym module: obrót EXIF, kadr, zmniejszenie do 320 dpi, przeliczenie na sRGB, JPG o jakości 90 bez EXIF i profilu. Nowe:
 
-- **Pełny kadr:** białe płótno w dokładnym rozmiarze odbitki, całe zdjęcie na środku.
+- **Odbicia i obrót podziałką:** po obrocie EXIF, a przed zmniejszeniem. Zdjęcie jest próbkowane raz, od razu do rozmiaru odbitki.
+- **Pełny kadr:** białe płótno w dokładnym rozmiarze odbitki, całe zdjęcie na środku. Po obrocie albo cięciu bez proporcji tak samo leży na nim to, co zostało.
 - **Format niestandardowy:** najtańszy papier wybranego rodzaju, na którym mieści się podany rozmiar, także po obrocie. 5x7 cm trafia na 9x13. Zdjęcie leży na białym płótnie z cienką linią cięcia **[propozycja]**. Rozmiar można podać raz albo osobno dla każdego zdjęcia, na klawiaturze numerycznej w programie.
 - **Dokładność centymetrów wymaga próbnego wydruku.** Nie wiadomo, ile maszyna przycina na krawędziach.
 
@@ -309,7 +316,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Płynność i wielkość 1:1 potwierdzone 31.12.2026. Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** (zrobione 1.01.2027) | Ekran „Sprawdź zdjęcia”. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
-| **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki na liście, pełny kadr z białymi paskami. Zostało: obracanie ramki i powiększenie na pełnym ekranie | Kilka osób spoza zakładu kadruje bez pomocy |
+| **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki, pełny kadr z białymi paskami, obrót podziałką, odbicia i cięcie bez proporcji (1.01.2027). Zostało: powiększenie na pełnym ekranie, ostrzeżenie o małej rozdzielczości | Kilka osób spoza zakładu kadruje bez pomocy |
 | **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** (w toku) | Zrobione: odczyt telefonów i aparatów przez kabel (31.12.2026). Zostało: podział zdjęć z Androida na grupy, próba z iPhone'em, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
 | **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
@@ -348,8 +355,10 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Układ zdjęć | Bez kwadratowego tła. Wszystkie zdjęcia podobnej wielkości, pionowe naprawdę wyższe od poziomych, nawet kosztem równych rzędów |
 | Odstęp między zdjęciami | Większy, bo osoby starsze mogą mieć problem |
 | Wybór formatu | Przejrzysta lista bez prostokątów. Druga zakładka: podgląd rzeczywisty 1:1, z wyborem papieru |
-| Foldery | Jak w Eksploratorze Windows albo na Macu, ze ścieżką u góry |
-| Narzędzia pod zdjęciem | Tylko pod aktywnym: pełny ekran, obrót ramki, liczba sztuk na środku, pełny kadr, reset. Mogą przykrywać sąsiednie zdjęcia. Po odkliknięciu zostaje sama duża liczba, też na środku. „Obróć” dotyczy ramki, a zdjęcia program nie obraca (31.12.2026) |
+| Foldery | Jak w Eksploratorze Windows albo na Macu. Ścieżka w kolumnie z zamówieniem, a pasek ładowania zostaje pod nagłówkiem (1.01.2027, wcześniej ścieżka u góry) |
+| Narzędzia pod zdjęciem | Tylko pod aktywnym: pełny ekran, obrót ramki, liczba sztuk na środku, pełny kadr, reset. Mogą przykrywać sąsiednie zdjęcia. Po odkliknięciu zostaje sama duża liczba, też na środku. „Obróć” dotyczy ramki, a nie zdjęcia (31.12.2026). Pełny ekran to same strzałki bez podpisu, a trzy kropki są pionowe (1.01.2027) |
+| Obróbka na pełnym ekranie | Obrót podziałką jak w iPhonie: bez pełnego kadru nie wychodzi poza zdjęcie, z pełnym kadrem powiększa białe pole. Cięcie bez proporcji tylko przy pełnym kadrze. Odbicia w menu pod trzema kropkami. X pyta o niezapisane zmiany. Wszystko osobno dla każdego formatu i nigdy na nośniku klienta (1.01.2027) |
+| „Drukuj wszystkie” | Przy każdym miesiącu, a w folderach po wejściu do folderu, tylko zdjęcia z niego samego. Pyta o liczbę sztuk, domyślnie 1. Zdjęcia wybrane wcześniej też dostają tę liczbę, a ich kadry zostają (1.01.2027) |
 | Liczba formatów w zleceniu | Najwyżej 4 (31.12.2026, wcześniej 3) |
 | Inne formaty tego samego zdjęcia | Chmurki nad zdjęciem, np. „9x13 - 1”, najwyżej w dwóch liniach, dalej „+1”. Skrót „ramka” zamiast „biała ramka”, a przy braku miejsca „13x18BR”. Podczas kadrowania półprzezroczyste (31.12.2026) |
 | Kolejność i filtr | „Sortuj”: wg nazwy, daty albo rozmiaru pliku w MB. „Filtruj”: zakres dat, także w folderach. Wg daty są grupy miesięczne (31.12.2026) |

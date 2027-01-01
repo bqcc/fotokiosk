@@ -33,7 +33,11 @@ pub enum Cel {
     Przycisk { nr: usize, co: Narzedzie },
     /// Coś, co można tylko stuknąć: folder nad zdjęciami albo odbitka na podglądzie rzeczywistym.
     Kafelek(usize),
+    /// „Drukuj wszystkie” przy nazwie grupy zdjęć.
+    DrukujWszystkie(usize),
     Suwak,
+    /// Podziałka do obracania zdjęcia.
+    Podzialka,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +56,8 @@ pub enum Skutek {
     /// Szczypanie: ile razy zmieniła się odległość palców od poprzedniego zdarzenia
     /// i punkt w połowie drogi między nimi.
     Skala { ile: f32, x: f32, y: f32 },
+    /// Podziałka przesunięta w poziomie od poprzedniego zdarzenia.
+    Podzialka(f32),
 }
 
 type Palec = u32;
@@ -64,6 +70,7 @@ enum Stan {
     Przewijanie { palec: Palec, y: f32, probki: VecDeque<(f64, f32)> },
     Ramka { palec: Palec, nr: usize, uchwyt: Uchwyt, x: f32, y: f32 },
     Suwak { palec: Palec },
+    Podzialka { palec: Palec, x: f32 },
     Szczypanie { a: (Palec, f32, f32), b: (Palec, f32, f32) },
     /// Gest skończony, ale palec jeszcze leży na ekranie.
     CzekaNaPuszczenie { palec: Palec },
@@ -124,6 +131,12 @@ impl Gesty {
                             skutki.push(Skutek::Ramka { nr, uchwyt, dx, dy });
                         }
                     }
+                    Cel::Podzialka => {
+                        // Próg się nie liczy do obrotu, żeby zdjęcie nie skoczyło na początku.
+                        if droga > LUZ_RAMKI {
+                            self.stan = Stan::Podzialka { palec: p, x };
+                        }
+                    }
                     _ if droga > LUZ => {
                         skutki.push(Skutek::Przewin(-dy));
                         self.stan = Stan::Przewijanie { palec: p, y, probki: [(czas, y)].into() };
@@ -149,6 +162,12 @@ impl Gesty {
                 }
             }
             Stan::Suwak { palec } if *palec == p => skutki.push(Skutek::Suwak(y)),
+            Stan::Podzialka { palec, x: poprzednio } if *palec == p => {
+                if x != *poprzednio {
+                    skutki.push(Skutek::Podzialka(x - *poprzednio));
+                    *poprzednio = x;
+                }
+            }
             Stan::Szczypanie { a, b } if a.0 == p || b.0 == p => {
                 let odleglosc = |a: &(Palec, f32, f32), b: &(Palec, f32, f32)| {
                     (a.1 - b.1).hypot(a.2 - b.2).max(20.0)
@@ -203,7 +222,10 @@ impl Gesty {
 
     fn zapomnij(&mut self, p: Palec) {
         match self.stan {
-            Stan::Ramka { palec, .. } | Stan::Suwak { palec } | Stan::CzekaNaPuszczenie { palec }
+            Stan::Ramka { palec, .. }
+            | Stan::Suwak { palec }
+            | Stan::Podzialka { palec, .. }
+            | Stan::CzekaNaPuszczenie { palec }
                 if palec == p =>
             {
                 self.stan = Stan::Wolny;
@@ -283,6 +305,11 @@ impl Gesty {
             Stan::Ramka { nr, .. } => Some(nr),
             _ => None,
         }
+    }
+
+    /// Palec przesuwa podziałkę.
+    pub fn obraca(&self) -> bool {
+        matches!(self.stan, Stan::Podzialka { .. })
     }
 
     /// Lista dojechała do końca.
@@ -478,6 +505,17 @@ mod testy {
         g.nacisk(4, 100.0, 100.0, 6.0, NIEZAZNACZONE, true);
         g.anulowanie(4);
         assert!(g.puszczenie(4, 100.0, 100.0, 6.1).is_empty());
+    }
+
+    #[test]
+    fn podzialka_idzie_za_palcem_bez_rozpedu() {
+        let mut g = Gesty::default();
+        g.nacisk(1, 500.0, 800.0, 0.0, Cel::Podzialka, true);
+        assert!(g.ruch(1, 503.0, 800.0, 0.01).is_empty() && !g.obraca());
+        assert!(g.ruch(1, 510.0, 802.0, 0.02).is_empty() && g.obraca());
+        assert_eq!(g.ruch(1, 540.0, 700.0, 0.03), [Skutek::Podzialka(30.0)]);
+        assert_eq!(g.puszczenie(1, 535.0, 700.0, 0.04), [Skutek::Podzialka(-5.0)]);
+        assert!(!g.trwa() && !g.obraca() && !g.przewija());
     }
 
     #[test]

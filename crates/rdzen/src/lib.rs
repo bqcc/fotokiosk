@@ -11,6 +11,7 @@ pub mod kadr;
 pub mod klawiatura;
 pub mod kolejnosc;
 pub mod naciskanie;
+pub mod obrobka;
 pub mod produkty;
 pub mod siatka;
 pub mod sprawdzanie;

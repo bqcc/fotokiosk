@@ -1,6 +1,6 @@
 # Stan prac na 1.01.2027
 
-**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już obracanie ramki, pełny kadr i kadrowanie na pełnym ekranie. Dalej zdjęcia HEIC z etapu 7 albo próba nowej wersji na kiosku.
+**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już cała obróbka na pełnym ekranie: kadr, obrót zdjęcia, odbicia i cięcie bez proporcji. Dalej zdjęcia HEIC z etapu 7 albo próba nowej wersji na kiosku.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -11,23 +11,30 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - Formaty i ceny z plików CSV, do 4 formatów naraz. Nowy format albo papier wystarczy dopisać do CSV: lista i podgląd same go pokażą.
 - Wybór formatu ma dwie zakładki. „Lista” (domyślna) to tabela: format, papiery bez ramki, papiery z białą ramką. „Podgląd rzeczywisty” pokazuje odbitki w prawdziwej wielkości, od najmniejszej, przesuwane palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery.
 - Lista zdjęć przewijana palcem, 7 wielkości, szczypanie.
-- Zakładka „Wszystkie”: zdjęcia z całego nośnika. „Sortuj” układa je wg daty, nazwy albo rozmiaru pliku w MB, w obie strony. Wg daty są pogrupowane miesiącami, z nagłówkiem „Lipiec 2026”. Data to data pliku, nie data zrobienia zdjęcia z EXIF.
+- Zakładka „Wszystkie”: zdjęcia z całego nośnika. „Sortuj” układa je wg daty, nazwy albo rozmiaru pliku w MB, w obie strony. Wg daty są pogrupowane miesiącami, z nagłówkiem „Lipiec 2026” i przyciskiem „Drukuj wszystkie”. Data to data pliku, nie data zrobienia zdjęcia z EXIF.
 - „Filtruj” otwiera kalendarz z zakresem dat. Działa we „Wszystkich” i w folderach, gdzie zmienia też liczby zdjęć na kafelkach.
-- Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami, ścieżka u góry i „Folder wyżej”. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
+- Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami. Otwarty folder i droga do niego stoją w kolumnie z zamówieniem, razem z „Folder wyżej” i „Początek”. Gdy klient schowa kolumnę, ścieżka wraca nad zdjęcia. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
+- **„Drukuj wszystkie”** jest przy każdym miesiącu we „Wszystkich”, a w folderach jeden raz, przy nazwie otwartego folderu. Pyta o zgodę i liczbę sztuk (na początek 1), podaje liczbę zdjęć, papier i cenę. Każde zdjęcie dostaje wpisaną liczbę, także wybrane wcześniej, a ustawione kadry zostają. Bierze tylko zdjęcia, które widać: bez podfolderów i bez tych, które ukrył filtr. Folder z samymi podfolderami przycisku nie ma. Przy układzie wg nazwy albo rozmiaru we „Wszystkich” też go nie ma, bo nie ma grup.
 - Wybieranie zdjęć, ramka kadru przesuwana palcem i zmieniana za rogi, cena na bieżąco.
 - „Zaznacz” włącza tryb zaznaczania: zielony pasek i obwódka, a dotknięcie zdjęcia tylko je zaznacza. Przytrzymanie zdjęcia albo „Od – do” zaznacza zakres: od pierwszego do następnego dotkniętego. „Zaznacz wszystkie wybrane” bierze wszystkie zdjęcia wybrane do druku, także z innych folderów i spoza filtra.
-- „Edytuj” zmienia zaznaczone zdjęcia razem, na papierze wybranym w oknie albo na wszystkich: liczba sztuk, wybór do druku i usunięcie, obrót ramki, pełny kadr. „Inny format” dodaje następny papier albo zamienia obecny. „Anuluj zmiany” cofa wszystko od otwarcia okna.
-- Pod aktywnym zdjęciem jest panel: „Pełny ekran”, „Obróć”, pośrodku −, liczba sztuk i +, a dalej „Pełny kadr”, „Reset” i trzy kropki z menu. W menu jest na razie „Duplikuj”: to samo zdjęcie drugi raz na liście, z własnym kadrem i liczbą sztuk. Kopia, której klient nie chce na żadnym papierze, znika. Dotknięcie liczby otwiera klawiaturę z cyframi. Drugie dotknięcie zdjęcia chowa panel i zostaje sama duża liczba sztuk, pośrodku niebieskiego paska.
+- „Edytuj” zmienia zaznaczone zdjęcia razem, na papierze wybranym w oknie albo na wszystkich: liczba sztuk, wybór do druku i usunięcie, obrót ramki, pełny kadr, odbicie w poziomie i w pionie. „Inny format” dodaje następny papier albo zamienia obecny. „Anuluj zmiany” cofa wszystko od otwarcia okna.
+- Pod aktywnym zdjęciem jest panel: strzałki otwierające pełny ekran, „Obróć”, pośrodku −, liczba sztuk i +, a dalej „Pełny kadr”, „Reset” i trzy pionowe kropki z menu. W menu jest na razie „Duplikuj”: to samo zdjęcie drugi raz na liście, z własnym kadrem i liczbą sztuk. Kopia, której klient nie chce na żadnym papierze, znika. Dotknięcie liczby otwiera klawiaturę z cyframi. Drugie dotknięcie zdjęcia chowa panel i zostaje sama duża liczba sztuk, pośrodku niebieskiego paska.
 - Przy kilku formatach nad zdjęciem są chmurki „10x15 - 2” z zamówieniem w pozostałych, najwyżej w dwóch liniach. Gdy się nie mieszczą, skracają się do „13x18BR - 1” (błysk, ramka), a reszta to „+1” albo „+2”. Na zdjęciu, które klient kadruje, są półprzezroczyste.
 - „Obróć” przestawia ramkę kadru z poziomu na pion albo odwrotnie, a zdjęcie zostaje, jak było. W pełnym kadrze tak samo obraca się biała kartka. Drugie dotknięcie przywraca poprzednią ramkę.
-- Kadr, ułożenie ramki i pełny kadr są osobne dla każdego formatu. „Reset” przywraca ramkę na środku, ułożoną tak jak zdjęcie.
+- **Pełny ekran** to dokładniejsza obróbka jednego zdjęcia:
+  - podziałka pod zdjęciem obraca je o najwyżej 45° w każdą stronę. Ramka nie wychodzi wtedy poza zdjęcie, a w pełnym kadrze widać całe obrócone zdjęcie i białego jest więcej,
+  - „Obróć ramkę” działa tak samo jak na liście (w pełnym kadrze nazywa się „Obróć odbitkę”),
+  - przy włączonym „Pełnym kadrze” dochodzi „Przytnij dowolnie”: ramka bez proporcji papieru, zmieniana za boki i rogi. Wycięty kawałek trafia na odbitkę cały, z białymi paskami,
+  - trzy kropki: „Odbij w poziomie” i „Odbij w pionie”,
+  - „Gotowe” zapisuje. X w rogu też zamyka, a gdy coś się zmieniło, pyta, czy zapisać, czy porzucić.
+- Kadr, obrót, odbicia, ułożenie ramki i pełny kadr są osobne dla każdego formatu. Wszystko dzieje się w pamięci programu i w pliku do druku, nośnik klienta się nie zmienia. „Reset” przywraca zdjęcie takie, jakie było: bez obrotu i odbić, z ramką na środku.
 - Pytanie o nowe zlecenie po włożeniu innego nośnika. Stare czeka 24 godziny. Nośnik włożony w trakcie wysyłania czeka, aż klient naciśnie „Zakończ”.
 - „Dalej” na liście otwiera ekran **„Sprawdź zdjęcia”**: samo zamówienie, z całego nośnika, bez względu na otwarty folder i filtr. Działają na nim te same narzędzia co na liście. U góry są zakładki z liczbą zdjęć: „Wszystkie” i każdy papier osobno. We „Wszystkich” zdjęcia stoją papier pod papierem, a to samo zdjęcie na dwóch papierach jest tam dwa razy, za każdym razem z kadrem dla swojego papieru. Przy jednym papierze zakładek nie ma.
 - Zdjęcie usunięte przy sprawdzaniu znika, a na dole pojawia się „Cofnij usunięcie”. Przywraca po kolei wszystkie usunięte, od ostatniego, z tym samym kadrem i liczbą sztuk. „Wróć do zdjęć” otwiera listę w tym samym miejscu i z tym samym papierem. Wtedy usuniętych nie można już przywrócić.
 - Wysyłanie: podsumowanie (sam rachunek, bez miniatur), pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** obracania ramki i powiększania na pełnym ekranie, ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** powiększania zdjęcia szczypaniem na pełnym ekranie, ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -40,6 +47,7 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 - Pliki do druku mają te same wymiary co z modułu C#, a kolory różnią się średnio o 1 na 255. Kompresja JPG jest taka jak w plikach SPC.
 - Pionowy kadr z poziomego zdjęcia i całe zdjęcia z białymi paskami, także na kartce ustawionej w poprzek, mają właściwy wycinek i wymiary odbitki. Udawana maszyna odebrała je bez uwag (31.12.2026).
 - W oknie programu: wysłanie, przerwanie, uszkodzone zdjęcie i wersja próbna bez konta.
+- Obrót, odbicia i cięcie bez proporcji (1.01.2027): piąte zlecenie w próbie ma po jednym takim zdjęciu. Udawana maszyna odebrała je bez uwag, a pliki do druku obejrzane na ekranie mają właściwy wycinek, kąt i białe pola.
 - Droga przez „Sprawdź zdjęcia” (1.01.2027): trzy zdjęcia na dwóch papierach, usunięte, przywrócone i wysłane z okna. Udawana maszyna odebrała zlecenie bez uwag, a kadr ustawiony przed usunięciem jest w pliku do druku.
 
 ### Jak to działa
@@ -63,10 +71,12 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 - **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
 - Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
 - Wyjęcia prawdziwego nośnika w trakcie wysyłania.
-- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
+- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Po dodaniu „Drukuj wszystkie” tak samo: 95% do 17,1 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
-- Wydruku z białymi paskami i z ramką ustawioną w poprzek zdjęcia na prawdziwej maszynie.
-- Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania, skrótów „13x18BR” i ekranu „Sprawdź zdjęcia”.
+- Wydruku z białymi paskami, z ramką ustawioną w poprzek zdjęcia i ze zdjęciem obróconym podziałką na prawdziwej maszynie.
+- **Płynności podziałki na samym kiosku.** Każdy krok obrotu liczy procesor: na komputerze programisty 3 do 5 ms dla zdjęcia na cały ekran. Kiosk jest wolniejszy. Gdyby obrót szarpał, zmniejszyć podgląd na czas ruchu (`bok_podgladu` w `aplikacja.rs`).
+- „Drukuj wszystkie” na kiosku z kilkoma tysiącami zdjęć i wysłania takiego zlecenia. W oknie próbowano 840 i 500 zdjęć, bez wysyłania.
+- Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania, skrótów „13x18BR”, ekranu „Sprawdź zdjęcia” i obróbki na pełnym ekranie, gdzie strzałki i trzy kropki nie mają podpisu.
 - Wyjęcia nośnika na ekranie „Sprawdź zdjęcia”. Korzysta z tej samej drogi co lista, ale w oknie tego nie próbowano.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych. Zapisu kopii zdjęć pilnuje test, ale odłożenia zlecenia z kopią i powrotu do niego nie próbowano w oknie programu.
 - Wolnych nośników.
@@ -102,19 +112,22 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 
 | Miejsce | Zawartość |
 |---|---|
-| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu`, `lista_zdjec` i `sprawdzanie_zamowienia` |
+| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu`, `lista_zdjec`, `sprawdzanie_zamowienia` i `powiekszenie` (pełny ekran). Tu też folder w kolumnie (`otwarty_folder`) |
 | `crates/kiosk/src/motyw.rs` | wielkości napisów i wymiary. Test pilnuje kontrastu napisów |
 | `crates/kiosk/src/czesci.rs` | wspólne części: `Przycisk`, zakładki, belki, podpowiedź, ostrzeżenie. Tu też naciśnięcia palcem |
 | `crates/kiosk/src/ekrany.rs` | przyciski z działaniem i podpowiedzi, z których składają się ekrany, ścieżka folderów (`sciezka`), suwak, okna nad ekranem (`nakladka`), pytania i wysyłanie (`okno_pytania`) |
 | `crates/kiosk/src/klawiatura.rs` | klawiatura ekranowa i okno z liczbą sztuk |
 | `crates/kiosk/src/filtr.rs` | okna „Filtruj” (kalendarz) i „Sortuj” |
-| `crates/kiosk/src/edycja.rs` | zielony pasek zaznaczania i okna „Edytuj” oraz „Inny format” |
+| `crates/kiosk/src/edycja.rs` | zielony pasek zaznaczania i okna „Edytuj”, „Inny format” oraz „Drukuj wszystkie” |
 | `crates/kiosk/src/formaty.rs` | wybór formatu: lista, podgląd rzeczywisty i przycisk papieru |
-| `crates/kiosk/src/kafelki.rs` | zdjęcia na liście i na pełnym ekranie (ramka kadru, panel narzędzi, liczba sztuk, chmurki, podpis), nazwy miesięcy i kafelki folderów (`Teczka`) |
+| `crates/kiosk/src/kafelki.rs` | zdjęcia na liście i na pełnym ekranie (ramka kadru, panel narzędzi, liczba sztuk, chmurki, podpis), podziałka do obracania, nazwy miesięcy i folderów z „Drukuj wszystkie” (`NazwaGrupy`) i kafelki folderów (`Teczka`) |
 | `crates/kiosk/src/ikony.rs`, `ikony/`, `obrazy/`, `czcionki/` | ikony, krajobraz startowy i czcionka Inter, wbudowane w program |
 | `crates/kiosk/src/aplikacja.rs` | stan i decyzje. Przy zmianie wyglądu zwykle nie trzeba go ruszać |
-| `crates/rdzen/src/siatka.rs` | położenie zdjęć, panelu narzędzi, rogów i nazw miesięcy. Z tych samych liczb korzysta dotyk |
+| `crates/rdzen/src/siatka.rs` | położenie zdjęć, panelu narzędzi, rogów, nazw miesięcy i „Drukuj wszystkie”. Z tych samych liczb korzysta dotyk |
 | `crates/rdzen/src/wybor.rs` | co jest zamówione: sztuki, kadry i kopie zdjęć. Limit 4 formatów (`NAJWIECEJ_FORMATOW`) |
+| `crates/rdzen/src/obrobka.rs` | obrót i odbicia: przeliczanie miejsc między zdjęciem a ekranem |
+| `crates/rdzen/src/kadr.rs` | ramka kadru: przesuwanie, rogi, boki, granice obróconego zdjęcia |
+| `crates/obraz/src/skos.rs` | obracanie pikseli: szybkie do podglądu, dokładne do druku |
 | `crates/rdzen/src/sprawdzanie.rs` | zdjęcia usunięte przy sprawdzaniu, do przywrócenia |
 | `crates/rdzen/src/edycja.rs` | zmiany wielu zdjęć naraz, dodanie i zamiana formatu |
 | `crates/rdzen/src/zaznaczenie.rs` | które zdjęcia są zaznaczone i zakres „od – do” |
@@ -131,7 +144,7 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 - **Jeden przycisk „Dalej” na ekranie**, zawsze w prawym dolnym rogu. Powrót jest w lewym dolnym. Niebieskie przejście mają tylko „Dalej”, główny przycisk pytania i to, co wybrane. Czerwony tylko przy kasowaniu.
 - **Kolumnę z zamówieniem klient może schować** („Ukryj”) i przywrócić („Zamówienie”). Bez niej cena jest obok „Dalej”, a wybór papieru nad zdjęciami. „Dalej” nie zmienia miejsca. Następny klient znowu zaczyna z kolumną.
 - **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
-- **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok.
+- **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok. Wyjątki właściciela pod zdjęciem: strzałki pełnego ekranu i trzy kropki.
 - **„Wybrać” to do druku, „zaznaczyć” to do wspólnej zmiany.** Wybrane jest niebieskie z okrągłym ptaszkiem, zaznaczone zielone z kwadratowym polem. Tych słów i kolorów nie mieszać. Przyciski na zielonym pasku nie zmieniają miejsca, najwyżej szarzeją.
 - **Wybrane zdjęcie leży na jasnoniebieskiej karcie**, ma duży ptaszek wystający na tło i liczbę sztuk pośrodku niebieskiego paska. To, które klient obrabia, ma grubą niebieską obwódkę, uchwyty ramki i panel narzędzi.
 - **Panel narzędzi może przykrywać sąsiednie zdjęcia**, ale zawsze mieści się na ekranie. Gdy klient dotknie zdjęcia uciętego krawędzią, lista sama do niego podjeżdża.
@@ -151,9 +164,12 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 - **Telefon nie ma litery dysku ani plików.** Jego zdjęcia mają ścieżki `telefon:\…`, więc `File::open` ich nie otworzy. Wszystko z nośnika czytać przez `nosniki::otworz`, `wczytaj` i `wczytaj_do_druku`.
 - **GPUI pokazuje naciśnięcie dopiero po oderwaniu palca**, więc na ekranie dotykowym `.active()` nic nie daje. Dlatego każdy element do naciskania dodaje `.child(miejsce(id, przewijany))` i pyta o `wcisniety(&id, cx)`. `Przycisk` i `zakladka` robią to same.
 - **Okno nad ekranem** musi wywołać `zapomnij_miejsca()`, inaczej palec naciska przyciski pod spodem. Tak robi `nakladka`, więc nowe okno wystarczy dopisać w niej.
-- **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `NARZEDZIA` i `ROG` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.
+- **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `NARZEDZIA`, `ROG` i `DRUKUJ_WSZYSTKIE` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.
 - **Zdjęcia i foldery na liście są rysowane bezpośrednio** (`paint_quad`, `paint_image`), bez elementów GPUI. Dzięki temu klatka kosztuje mniej. Cień (`cien_pod`) karta graficzna liczy z prostokąta, bez rozmywania obrazu. Innych cieni na listę nie dodawać bez pomiaru.
 - **Zdjęcie bez kadru maszyna układa po swojemu**, zawsze wzdłuż papieru. Dlatego ramka ustawiona w poprzek zawsze ma w `Pozycja` własny kadr i jest wysyłana jako wycinek, nawet gdy klient jej nie przesunął.
+- **Kadr to ułamki zdjęcia już obróconego wg EXIF i odbitego, ale ułożonego prosto.** Ramka stoi na ekranie prosto, a zdjęcie obraca się pod nią wokół swojego środka. Dlatego przy obrocie ułamki mogą wyjść poza 0–1. Przeliczają to `Obrot` i `Pozycja` (`ramka`, `tresc`, `kartka`), a ekran i druk korzystają z tych samych.
+- **GPUI nie umie narysować obrazu obróconego ani odbitego.** Takie podglądy liczy procesor i trzyma `Podglady::obrob`, osobno dla każdego zdjęcia i papieru. To, czego nie widać, od razu znika z pamięci. Rysować je przez `widok_zdjecia`, a nie `podglad`.
+- **Od jednego miejsca na liście mogą się zaczynać dwie grupy**: folder i pierwszy miesiąc w nim.
 - **GPUI osobno zaokrągla położenie i rozmiar.** Wszystko na zdjęciu przechodzi przez `Prostokat::zaokraglij`, inaczej wracają jednopikselowe linie przy ramce.
 - **Przewijanie musi zostać płynne** na Intel HD 530. Po zmianach na liście zdjęć uruchomić pomiar.
 - **Kopia zdjęcia ma własny numer** (`ZdjecieId`), a plik, datę i podgląd bierze z oryginału: `oryginal(id)` albo `plik(id)`. Indeksowanie `zdjecia` samym numerem kopii wyjdzie poza listę.

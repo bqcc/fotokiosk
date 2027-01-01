@@ -2,11 +2,13 @@
 //!
 //! Podglądy mają dwa poziomy. [`szybki`] bierze miniaturę zapisaną przez aparat i czyta zwykle
 //! do 128 KB. [`dokladny`] czyta cały plik, ale JPG rozpakowuje od razu zmniejszony.
-//! Plik dla maszyny robi [`do_druku`].
+//! Obrót suwakiem i odbicia dokłada do podglądu [`obrobiony`]. Plik dla maszyny robi [`do_druku`].
 
 mod druk;
+mod skos;
 
 pub use druk::{Odbitka, Wydruk, do_druku};
+pub use skos::obrobiony;
 
 use fast_image_resize as fir;
 use image::{ImageDecoder, metadata::Orientation};
@@ -366,6 +368,19 @@ impl Obraz {
             .copied()
             .collect();
         Self { szer, wys, piksele }
+    }
+
+    /// Odbicie w lustrze: lewa strona z prawą, góra z dołem.
+    fn odbity(mut self, poziomo: bool, pionowo: bool) -> Self {
+        let piksele = self.piksele.as_chunks_mut::<4>().0;
+        if pionowo {
+            piksele.reverse();
+        }
+        // Odwrócenie całości zamienia też lewą stronę z prawą.
+        if poziomo != pionowo {
+            piksele.chunks_exact_mut(self.szer as usize).for_each(|wiersz| wiersz.reverse());
+        }
+        self
     }
 
     /// Zdjęcie pośrodku białej kartki. Kartka nie może być mniejsza od zdjęcia.

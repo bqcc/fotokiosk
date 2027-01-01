@@ -12,7 +12,7 @@ use crate::{
 use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
 use rdzen::{
     edycja::{self, Zmiana},
-    produkty::{Kanal, Produkt},
+    produkty::{Grosze, Kanal, Produkt},
     wybor::{NAJWIECEJ_FORMATOW, NAJWIECEJ_SZTUK, Wybor, ZdjecieId, numer_kopii, odmien},
     zaznaczenie::Zakres,
 };
@@ -38,6 +38,17 @@ pub struct InnyFormat {
     pub zamien: bool,
     /// `None` przy zamianie: tyle, ile było.
     pub sztuki: Option<u32>,
+}
+
+/// Pytanie po naciśnięciu „Drukuj wszystkie”.
+#[derive(Default)]
+pub struct DoDruku {
+    /// Zdjęcia z chwili naciśnięcia. Lista może się jeszcze ładować, a klient zgadza się na
+    /// liczbę, którą przeczytał.
+    zdjecia: Vec<ZdjecieId>,
+    /// Miesiąc albo folder.
+    skad: SharedString,
+    pub sztuki: u32,
 }
 
 /// Zaznaczone zdjęcia w edytowanych formatach.
@@ -188,6 +199,114 @@ impl Kiosk {
         self.edycja.pominiete = po.pominiete;
         self.edycja.wszystkie = false;
         (self.wybor, self.formaty) = (po.wybor, po.formaty);
+    }
+
+    // ---- „Drukuj wszystkie”
+
+    pub fn zapytaj_o_druk(&mut self, zdjecia: Vec<ZdjecieId>, skad: SharedString) {
+        if !zdjecia.is_empty() {
+            self.do_druku = DoDruku { zdjecia, skad, sztuki: 1 };
+            self.okno = Some(Okno::DrukujWszystkie);
+        }
+    }
+
+    /// Każde zdjęcie dostaje tyle sztuk, ile klient wpisał w oknie. Ustawione kadry zostają.
+    pub fn drukuj_wszystkie(&mut self) {
+        let (DoDruku { zdjecia, sztuki, .. }, kanal) = (std::mem::take(&mut self.do_druku), self.kanal());
+        for id in zdjecia {
+            self.wybor.ustaw_sztuki(id, kanal, sztuki);
+        }
+        self.okno = None;
+    }
+
+    pub fn okno_druku(&self, cx: &mut Context<Self>) -> Div {
+        let DoDruku { zdjecia, skad, sztuki } = &self.do_druku;
+        let (ile, produkt) = (zdjecia.len(), self.produkt(self.kanal()));
+        let pytanie = match ile {
+            1 => format!("Wydrukować 1 zdjęcie w\u{a0}formacie {}?", produkt.nazwa()),
+            _ => format!("Wydrukować wszystkie {} w\u{a0}formacie {}?", zdjec(ile), produkt.nazwa()),
+        };
+        let wybrane = zdjecia.iter().filter(|&&id| self.wybor.pozycja(id, produkt.kanal).is_some()).count();
+        let razem = ile as u64 * u64::from(*sztuki);
+        let licznik = self.wybor_sztuk(
+            sztuki.to_string(),
+            (*sztuki <= 1, false),
+            cx,
+            |k, cx| {
+                k.do_druku.sztuki = (k.do_druku.sztuki - 1).max(1);
+                cx.notify();
+            },
+            |k, cx| {
+                k.otworz_sztuki(SztukiDla::Wszystkich, k.do_druku.sztuki);
+                cx.notify();
+            },
+            |k, cx| {
+                k.do_druku.sztuki = (k.do_druku.sztuki + 1).min(NAJWIECEJ_SZTUK);
+                cx.notify();
+            },
+        );
+        let suma = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(div().text_color(rgb(NA_ARKUSZU_DRUGI)).child(format!("Razem {}", odmien(razem, "sztuka", "sztuki", "sztuk"))))
+            .child(
+                div()
+                    .text_size(px(48.0))
+                    .line_height(px(60.0))
+                    .font_weight(styl::WAGA_TYTULU)
+                    .child(Grosze(produkt.cena.0 * razem).to_string()),
+            );
+        styl::arkusz()
+            .w(px(1000.0))
+            .p(px(48.0))
+            .flex()
+            .flex_col()
+            .gap(px(32.0))
+            .text_color(rgb(NA_ARKUSZU))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.0))
+                    .child(kolo(ikony::DRUKUJ, 80.0, styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tytul(pytanie))
+                            .child(div().text_color(rgb(NA_ARKUSZU_DRUGI)).truncate().child(skad.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(32.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(470.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.0))
+                            .child(etykieta("Sztuk każdego zdjęcia"))
+                            .child(licznik),
+                    )
+                    .child(suma),
+            )
+            .child(
+                div()
+                    .line_height(px(34.0))
+                    .text_color(rgb(NA_ARKUSZU_DRUGI))
+                    .child("Zdjęcia dołączą do zamówienia. Przed wysłaniem możesz je jeszcze zmienić.")
+                    .children((wybrane > 0).then(|| {
+                        div().child(format!("Wybrane już wcześniej ({wybrane}) też dostaną tę liczbę sztuk."))
+                    })),
+            )
+            .child(self.dolne_przyciski("druk", "Anuluj", "Drukuj wszystkie".into(), false, cx))
     }
 
     // ---- pasek nad listą
@@ -359,6 +478,27 @@ impl Kiosk {
                         wyglad_pelnego,
                         zadne,
                         Zmiana::PelnyKadr(!stan.pelne),
+                        cx,
+                    )),
+            )
+            .child(
+                rzad()
+                    .child(narzedzie(
+                        "edycja-odbij-poziomo",
+                        ikony::ODBIJ_POZIOMO,
+                        "Odbij w poziomie",
+                        Wyglad::Arkusz,
+                        zadne,
+                        Zmiana::Odbij { poziomo: true },
+                        cx,
+                    ))
+                    .child(narzedzie(
+                        "edycja-odbij-pionowo",
+                        ikony::ODBIJ_PIONOWO,
+                        "Odbij w pionie",
+                        Wyglad::Arkusz,
+                        zadne,
+                        Zmiana::Odbij { poziomo: false },
                         cx,
                     )),
             );

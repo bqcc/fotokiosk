@@ -16,6 +16,8 @@ pub enum Zmiana {
     Mniej,
     Obroc,
     PelnyKadr(bool),
+    /// Lustrzane odbicie: lewa strona z prawą albo góra z dołem.
+    Odbij { poziomo: bool },
 }
 
 /// Zmienia zdjęcia na podanych papierach. Zwraca, ilu nie dało się obrócić, bo program nie zna
@@ -43,6 +45,7 @@ pub fn zmien(
                 Zmiana::Wiecej if jeden || sztuki > 0 => wybor.zmien_sztuki(id, kanal, 1),
                 Zmiana::Mniej if sztuki > 1 => wybor.zmien_sztuki(id, kanal, -1),
                 Zmiana::PelnyKadr(pelny) => wybor.ustaw_pelny(id, kanal, pelny),
+                Zmiana::Odbij { poziomo } => wybor.odbij(id, kanal, poziomo),
                 Zmiana::Obroc if sztuki > 0 => match proporcja(id) {
                     Some(zdjecie) => wybor.przestaw_ramke(id, papier, zdjecie),
                     None => pominiete_to = true,
@@ -195,6 +198,9 @@ mod testy {
         assert!(w.pozycja(1, 10).unwrap().w_poprzek && !w.pozycja(2, 10).unwrap().w_poprzek);
         zmien(&mut w, &[1, 2, 3], &[papier(10)], Zmiana::PelnyKadr(true), znane);
         assert!([1, 2].iter().all(|&id| w.pozycja(id, 10).unwrap().pelny) && w.pozycja(3, 10).is_none());
+        // Do odbicia nie trzeba znać proporcji.
+        assert_eq!(zmien(&mut w, &[1, 2, 3], &[papier(10)], Zmiana::Odbij { poziomo: true }, znane), 0);
+        assert!([1, 2].iter().all(|&id| w.pozycja(id, 10).unwrap().obrobka.poziomo) && w.pozycja(3, 10).is_none());
     }
 
     fn inny<'a>(zdjecia: &'a [ZdjecieId], zrodla: &'a [Kanal], nowy: &'a Produkt, zamien: bool, sztuki: Option<u32>) -> InnyFormat<'a> {

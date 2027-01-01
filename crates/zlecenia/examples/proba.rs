@@ -7,6 +7,7 @@ use rdzen::{
         Kadr,
         Kadrowanie::{self, Cale, Pelny, Wytnij},
     },
+    obrobka::Obrobka,
     produkty,
 };
 use std::{
@@ -45,11 +46,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             odbitka: Odbitka { dluzszy, krotszy, jakosc: p.jakosc_jpg },
             sztuki,
             kadr,
+            obrobka: Obrobka::default(),
         })
     };
+    let obrobione = |p: Pozycja, kat, poziomo, pionowo| Pozycja { obrobka: Obrobka { kat, poziomo, pionowo }, ..p };
     // Tak samo kadrowane było zdjęcie B w wydrukowanym zleceniu 654.
     let kadr = Wytnij(Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 2632.0 / 3000.0 });
     let pionowo = produkty.iter().find(|p| p.kanal == 203).ok_or("nie ma kanału 203")?.proporcja(false);
+    let pasek = Kadr { x: 0.1, y: 0.4, szer: 0.8, wys: 0.25 };
     let duze = (0..ile).map(|i| {
         // Osobne pliki dla programu, a na dysku jedno zdjęcie.
         let cel = nosnik.join(format!("duże {i}.jpg"));
@@ -62,8 +66,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         // przestawionej kartce.
         vec![
             pozycja(&a, 203, 1, Wytnij(Kadr::domyslny(4.0 / 3.0, pionowo)))?,
-            pozycja(&b, 203, 1, Pelny { w_poprzek: false })?,
-            pozycja(&c, 203, 1, Pelny { w_poprzek: true })?,
+            pozycja(&b, 203, 1, Pelny { w_poprzek: false, kadr: None })?,
+            pozycja(&c, 203, 1, Pelny { w_poprzek: true, kadr: None })?,
+        ],
+        // Obrót suwakiem z ramką papieru i z białymi rogami, odbicia, kadr bez proporcji.
+        vec![
+            obrobione(pozycja(&a, 203, 1, Cale)?, 12.5, false, false),
+            obrobione(pozycja(&b, 203, 1, Pelny { w_poprzek: false, kadr: None })?, -20.0, false, false),
+            obrobione(pozycja(&c, 203, 1, Cale)?, 0.0, true, true),
+            obrobione(pozycja(&a, 203, 1, Pelny { w_poprzek: false, kadr: Some(pasek) })?, 5.0, true, false),
         ],
         // Każdy sprzedawany kanał raz, także 080 z zerem z przodu.
         produkty.iter().map(|p| pozycja(&a, p.kanal, 999, Cale)).collect::<Result<_, _>>()?,

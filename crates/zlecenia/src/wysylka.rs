@@ -9,6 +9,7 @@ use nosniki::BladOdczytu;
 use obraz::Odbitka;
 use rdzen::{
     kadr::Kadrowanie,
+    obrobka::Obrobka,
     produkty::Kanal,
 };
 use std::{
@@ -39,6 +40,8 @@ pub struct Pozycja {
     pub odbitka: Odbitka,
     pub sztuki: u32,
     pub kadr: Kadrowanie,
+    /// Obrót suwakiem i odbicia.
+    pub obrobka: Obrobka,
 }
 
 #[derive(Debug, PartialEq)]
@@ -211,7 +214,7 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
 fn jedno(p: &Pozycja, numer: &str, dane: &[u8], folder: &Path) -> Result<Linia, Blad> {
     let zle = || Blad::Zdjecia(Vec::new());
     // Biblioteka, która wywróci się na dziwnym pliku, nie może wywrócić kiosku.
-    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, p.kadr, p.odbitka)));
+    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, p.kadr, p.obrobka, p.odbitka)));
     let wydruk = wydruk.map_err(|_| zle())?.map_err(|_| zle())?;
     let obraz = format!("{}_{numer}_CH{:03}.jpg", p.sztuki, p.kanal);
     pliki::zapisz_na_dysk(&folder.join(&obraz), &wydruk.jpg)
@@ -278,6 +281,7 @@ mod testy {
             odbitka: O10X15,
             sztuki,
             kadr: Kadrowanie::Cale,
+            obrobka: Obrobka::default(),
         }
     }
 
@@ -340,14 +344,16 @@ mod testy {
         // Lewa połowa jest ciemna, prawa jasna, więc oba kadry dają różne obrazy.
         image::RgbImage::from_fn(600, 400, |x, _| image::Rgb([if x < 300 { 10 } else { 240 }; 3])).save(&plik).unwrap();
         let kadr = |x| Kadrowanie::Wytnij(Kadr { x, y: 0.0, szer: 0.5, wys: 0.5 });
-        let pozycje = [0.0, 0.5, 0.0].map(|x| Pozycja { kadr: kadr(x), ..pozycja(&plik, 203, 1) });
+        let mut pozycje = [0.0, 0.5, 0.0, 0.0].map(|x| Pozycja { kadr: kadr(x), ..pozycja(&plik, 203, 1) });
+        // Ten sam kadr, ale na odbitym zdjęciu: to już inny obraz.
+        pozycje[3].obrobka.poziomo = true;
         w.wyslij(&pozycje, &AtomicBool::new(false), |_| {}).unwrap();
 
         let m = Magazyn::otworz(&dane, Dziennik::default()).unwrap();
         let z = &m.lista()[0];
-        assert_eq!(z.pliki.len(), 4);
+        assert_eq!(z.pliki.len(), 5);
         let jpg = |i: usize| m.czytaj_plik(&z.nazwa, &z.pliki[i].0).unwrap();
-        assert!(jpg(0) != jpg(1) && jpg(0) == jpg(2));
+        assert!(jpg(0) != jpg(1) && jpg(0) == jpg(2) && jpg(0) != jpg(3));
     }
 
     #[test]

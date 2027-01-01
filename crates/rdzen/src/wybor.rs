@@ -2,7 +2,8 @@
 //! zdjęcia ma własną liczbę sztuk i własny kadr, a zmiana formatów nic nie gubi.
 
 use crate::{
-    kadr::{Kadr, Kadrowanie},
+    kadr::{Kadr, Kadrowanie, kladzie_poziomo},
+    obrobka::{Obrobka, Obrot},
     produkty::{Grosze, Kanal, Produkt},
 };
 use std::collections::BTreeMap;
@@ -50,6 +51,9 @@ pub struct Pozycja {
     pub w_poprzek: bool,
     /// Ramka sprzed przestawienia. Wraca, jeśli klient od razu się rozmyśli.
     pub poprzedni: Option<Kadr>,
+    /// Kadr bez proporcji odbitki. Liczy się tylko przy pełnym kadrze. `None`: całe zdjęcie.
+    pub swobodny: Option<Kadr>,
+    pub obrobka: Obrobka,
 }
 
 impl Pozycja {
@@ -60,10 +64,39 @@ impl Pozycja {
 
     pub fn kadrowanie(&self) -> Kadrowanie {
         match self.kadr {
-            _ if self.pelny => Kadrowanie::Pelny { w_poprzek: self.w_poprzek },
+            _ if self.pelny => Kadrowanie::Pelny { w_poprzek: self.w_poprzek, kadr: self.swobodny },
             Some(kadr) => Kadrowanie::Wytnij(kadr),
             None => Kadrowanie::Cale,
         }
+    }
+
+    /// Klient zmienił coś poza liczbą sztuk, więc jest co cofać.
+    pub fn zmieniona(&self) -> bool {
+        self.kadrowanie() != Kadrowanie::Cale || self.obrobka != Obrobka::default()
+    }
+
+    pub fn obrot(&self, zdjecie: f32) -> Obrot {
+        Obrot::nowy(zdjecie, self.obrobka.kat)
+    }
+
+    /// Ramka o proporcji odbitki i to, czy jest decyzją klienta. Na obróconym zdjęciu nigdy nie
+    /// obejmuje pustych rogów.
+    pub fn ramka(&self, produkt: &Produkt, zdjecie: f32) -> (Kadr, bool) {
+        let kadr = self.kadr.unwrap_or_else(|| Kadr::domyslny(zdjecie, self.odbitka(produkt, zdjecie)));
+        (kadr.dopasowany(&self.obrot(zdjecie)), self.kadr.is_some() || self.obrobka.kat != 0.0)
+    }
+
+    /// Co przy pełnym kadrze trafi na odbitkę: całe obrócone zdjęcie razem z pustymi rogami albo
+    /// jego kawałek.
+    pub fn tresc(&self, zdjecie: f32) -> Kadr {
+        let granice = self.obrot(zdjecie).granice();
+        self.swobodny.map_or(granice, |k| k.w_granicach(granice))
+    }
+
+    /// Szerokość / wysokość białej kartki pod pełnym kadrem.
+    pub fn kartka(&self, produkt: &Produkt, zdjecie: f32) -> f32 {
+        let t = self.tresc(zdjecie);
+        produkt.proporcja(kladzie_poziomo(f64::from(t.szer * zdjecie / t.wys)) != self.w_poprzek)
     }
 
     /// To samo zamówienie na innym papierze. Kadr klienta zostaje w swoim miejscu i dopasowuje
@@ -157,7 +190,45 @@ impl Wybor {
         self.ustaw_pelny(zdjecie, kanal, !pelny);
     }
 
-    /// Z powrotem ramka proponowana przez program, pośrodku zdjęcia i ułożona tak jak ono.
+    /// Kadr bez proporcji odbitki. `None`: znowu całe zdjęcie.
+    pub fn ustaw_swobodny(&mut self, zdjecie: ZdjecieId, kanal: Kanal, kadr: Option<Kadr>) {
+        if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
+            p.swobodny = kadr;
+        }
+    }
+
+    /// To samo co [`Wybor::przestaw_ramke`], ale w kadrze bez proporcji.
+    pub fn poloz_swobodny(&mut self, id: ZdjecieId, kanal: Kanal, zdjecie: f32) {
+        if let Some(p) = self.pozycje.get_mut(&(id, kanal)) {
+            p.swobodny = Some(p.tresc(zdjecie).polozony(zdjecie, p.obrot(zdjecie).granice()));
+        }
+    }
+
+    /// Obrót suwakiem. `zdjecie` to jego szerokość / wysokość.
+    pub fn ustaw_kat(&mut self, id: ZdjecieId, kanal: Kanal, kat: f32, zdjecie: f32) {
+        let Some(p) = self.pozycje.get_mut(&(id, kanal)) else { return };
+        p.obrobka.kat = kat;
+        if kat == 0.0 {
+            // Ramka mogła stać na rogu, którego proste zdjęcie już nie ma.
+            let o = Obrot::nowy(zdjecie, 0.0);
+            p.kadr = p.kadr.map(|k| k.dopasowany(&o));
+            p.poprzedni = p.poprzedni.map(|k| k.dopasowany(&o));
+            p.swobodny = p.swobodny.map(|k| k.w_granicach(o.granice()));
+        }
+    }
+
+    /// Lustrzane odbicie tego, co klient widzi, razem z ramką i obrotem.
+    pub fn odbij(&mut self, zdjecie: ZdjecieId, kanal: Kanal, poziomo: bool) {
+        let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) else { return };
+        let o = &mut p.obrobka;
+        if poziomo { o.poziomo = !o.poziomo } else { o.pionowo = !o.pionowo }
+        o.kat = 0.0 - o.kat;
+        for kadr in [&mut p.kadr, &mut p.poprzedni, &mut p.swobodny] {
+            *kadr = kadr.map(|k| k.odbity(poziomo));
+        }
+    }
+
+    /// Z powrotem zdjęcie takie jak na nośniku, a na nim ramka proponowana przez program.
     pub fn zresetuj_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal) {
         if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
             *p = Pozycja { sztuki: p.sztuki, ..Pozycja::default() };
@@ -314,7 +385,7 @@ mod testy {
         let co = |w: &Wybor, kanal| w.pozycja(1, kanal).unwrap().kadrowanie();
         // Wyłączony pełny kadr oddaje wcześniejszą ramkę. Inne formaty go nie widzą.
         w.przelacz_pelny(1, 204);
-        assert_eq!((co(&w, 204), co(&w, 206)), (Kadrowanie::Pelny { w_poprzek: false }, Kadrowanie::Cale));
+        assert_eq!((co(&w, 204), co(&w, 206)), (Kadrowanie::Pelny { w_poprzek: false, kadr: None }, Kadrowanie::Cale));
         w.przelacz_pelny(1, 204);
         assert_eq!(co(&w, 204), Kadrowanie::Wytnij(k));
         w.przelacz_pelny(1, 204);
@@ -353,10 +424,72 @@ mod testy {
             // Pełny kadr przestawia białą kartkę. Reset wraca do początku.
             w.przelacz_pelny(1, 206);
             w.przestaw_ramke(1, &b, zdjecie);
-            assert_eq!(co(&w, 206), Kadrowanie::Pelny { w_poprzek: true });
+            assert_eq!(co(&w, 206), Kadrowanie::Pelny { w_poprzek: true, kadr: None });
             w.zresetuj_kadr(1, 206);
             assert_eq!(w.pozycja(1, 206), Some(&Pozycja { sztuki: 1, ..Pozycja::default() }));
         }
+    }
+
+    #[test]
+    fn obrot_i_kadr_bez_proporcji() {
+        let a = produkt(204, 100);
+        for zdjecie in [4.0 / 3.0, 0.75] {
+            let mut w = Wybor::default();
+            w.zmien_sztuki(1, 204, 1);
+            let p = |w: &Wybor| *w.pozycja(1, 204).unwrap();
+            let nietknieta = p(&w).ramka(&a, zdjecie);
+            assert!(!p(&w).zmieniona() && !nietknieta.1);
+            // Obrót zmniejsza ramkę, żeby nie objęła pustych rogów, a powrót do zera ją oddaje.
+            w.ustaw_kat(1, 204, 10.0, zdjecie);
+            let (ramka, klienta) = p(&w).ramka(&a, zdjecie);
+            assert!(klienta && ramka.szer < nietknieta.0.szer && p(&w).zmieniona());
+            w.ustaw_kat(1, 204, 0.0, zdjecie);
+            assert_eq!((p(&w).ramka(&a, zdjecie), p(&w).zmieniona()), (nietknieta, false));
+
+            // Pełny kadr: obrócone zdjęcie zajmuje więcej miejsca, bo dochodzą białe rogi.
+            w.przelacz_pelny(1, 204);
+            assert_eq!(p(&w).tresc(zdjecie), Kadr { x: 0.0, y: 0.0, szer: 1.0, wys: 1.0 });
+            assert_eq!(p(&w).kartka(&a, zdjecie), a.proporcja(zdjecie > 1.0));
+            w.ustaw_kat(1, 204, 10.0, zdjecie);
+            let t = p(&w).tresc(zdjecie);
+            assert!(t.szer > 1.0 && t.wys > 1.0 && t.x < 0.0 && t.y < 0.0);
+            // Wąski kawałek układa kartkę po swojemu, a nie tak jak całe zdjęcie.
+            let pasek = Kadr { x: 0.1, y: 0.4, szer: 0.8, wys: 0.1 };
+            w.ustaw_swobodny(1, 204, Some(pasek));
+            assert_eq!((p(&w).tresc(zdjecie), p(&w).kartka(&a, zdjecie)), (pasek, a.proporcja(true)));
+            assert_eq!(p(&w).kadrowanie(), Kadrowanie::Pelny { w_poprzek: false, kadr: Some(pasek) });
+            // Bez pełnego kadru wraca ramka papieru, a kawałek czeka.
+            w.przelacz_pelny(1, 204);
+            assert_eq!(p(&w).kadrowanie(), Kadrowanie::Cale);
+
+            // Ramka z rogu obróconego zdjęcia po wyprostowaniu nie może zostać poza nim.
+            w.ustaw_kadr(1, 204, Kadr { x: -0.1, y: 0.4, szer: 0.2, wys: 0.2 });
+            w.ustaw_swobodny(1, 204, Some(Kadr { x: 0.3, y: -0.2, szer: 0.2, wys: 0.1 }));
+            w.ustaw_kat(1, 204, 0.0, zdjecie);
+            assert!(p(&w).kadr.unwrap().poprawny() && p(&w).swobodny.unwrap().poprawny());
+            w.ustaw_kat(1, 204, 5.0, zdjecie);
+            w.zresetuj_kadr(1, 204);
+            assert_eq!(p(&w), Pozycja { sztuki: 1, ..Pozycja::default() });
+        }
+    }
+
+    #[test]
+    fn odbicie_zmienia_to_co_widac() {
+        let mut w = Wybor::default();
+        w.zmien_sztuki(1, 204, 1);
+        w.odbij(1, 204, true);
+        assert_eq!(w.pozycja(1, 204).unwrap().obrobka, Obrobka { poziomo: true, ..Obrobka::default() });
+        w.ustaw_kat(1, 204, 7.0, 1.5);
+        let k = Kadr { x: 0.25, y: 0.25, szer: 0.25, wys: 0.25 };
+        w.ustaw_kadr(1, 204, k);
+        let przed = *w.pozycja(1, 204).unwrap();
+        w.odbij(1, 204, false);
+        let p = *w.pozycja(1, 204).unwrap();
+        assert_eq!(p.obrobka, Obrobka { kat: -7.0, poziomo: true, pionowo: true });
+        assert_eq!(p.kadr, Some(Kadr { y: 0.5, ..k }));
+        // Drugie takie samo odbicie wraca do początku.
+        w.odbij(1, 204, false);
+        assert_eq!(*w.pozycja(1, 204).unwrap(), przed);
     }
 
     #[test]
