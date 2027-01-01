@@ -4,8 +4,13 @@
 //! Pliki z nośnika otwierać tylko przez [`otworz`], [`wczytaj`] i [`wczytaj_do_druku`], bo
 //! zdjęć z telefonu nie ma na żadnym dysku, a strony PDF mają ścieżki ze znakiem [`STRONA`].
 
+#[cfg(feature = "proby")]
+pub mod hamulec;
+mod kopie;
 mod telefon;
 mod wpd;
+
+pub use kopie::{ma_kopie, zapamietaj_kopie, zapomnij_kopie};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -176,6 +181,10 @@ enum Miejsce {
 }
 
 fn miejsca() -> BTreeSet<Miejsce> {
+    #[cfg(feature = "proby")]
+    if let Some(folder) = udawany() {
+        return folder.is_dir().then_some(Miejsce::Dysk('?')).into_iter().collect();
+    }
     let telefony = telefon::podlaczone().into_iter().map(Miejsce::Telefon);
     litery().into_iter().map(Miejsce::Dysk).chain(telefony).collect()
 }
@@ -189,7 +198,19 @@ enum Stan {
     Gotowy(Nosnik),
 }
 
+/// Folder, który w próbie udaje pendrive. Zmiana jego nazwy to wyjęcie z gniazda. Prawdziwych
+/// nośników program wtedy nie widzi.
+#[cfg(feature = "proby")]
+fn udawany() -> Option<PathBuf> {
+    std::env::var_os("FOTOKIOSK_UDAWANY").map(PathBuf::from)
+}
+
 fn sprawdz(miejsce: Miejsce) -> Stan {
+    #[cfg(feature = "proby")]
+    if let Some(folder) = udawany() {
+        let nosnik = Nosnik { rodzaj: Rodzaj::Wymienny, numer_seryjny: 77, pojemnosc: 16 << 30, ..Nosnik::folder(folder) };
+        return Stan::Gotowy(nosnik);
+    }
     match miejsce {
         Miejsce::Dysk(litera) => sprawdz_dysk(litera).map_or(Stan::Pusty, Stan::Gotowy),
         Miejsce::Telefon(id) => telefon::sprawdz(&id),
@@ -403,6 +424,8 @@ pub fn nazwa(sciezka: &Path) -> String {
 pub enum Czytnik {
     Dysk(File),
     Telefon(telefon::Czytnik),
+    #[cfg(feature = "proby")]
+    Hamowany(hamulec::Czytnik),
 }
 
 impl Read for Czytnik {
@@ -410,6 +433,8 @@ impl Read for Czytnik {
         match self {
             Self::Dysk(p) => p.read(bufor),
             Self::Telefon(p) => p.read(bufor),
+            #[cfg(feature = "proby")]
+            Self::Hamowany(p) => p.read(bufor),
         }
     }
 }
@@ -419,6 +444,8 @@ impl Seek for Czytnik {
         match self {
             Self::Dysk(p) => p.seek(dokad),
             Self::Telefon(p) => p.seek(dokad),
+            #[cfg(feature = "proby")]
+            Self::Hamowany(p) => p.seek(dokad),
         }
     }
 }
@@ -426,26 +453,42 @@ impl Seek for Czytnik {
 /// Do czytania samego początku pliku. Cały plik szybciej odda [`wczytaj`].
 pub fn otworz(plik: &Path) -> io::Result<Czytnik> {
     let (plik, _) = plik_i_strona(plik);
-    if telefon::to_telefon(plik) {
-        telefon::otworz(plik).map(Czytnik::Telefon)
-    } else {
-        File::open(plik).map(Czytnik::Dysk)
+    if let Some(kopia) = kopie::otworz(plik) {
+        return Ok(Czytnik::Dysk(kopia));
     }
+    if telefon::to_telefon(plik) {
+        return telefon::otworz(plik).map(Czytnik::Telefon);
+    }
+    let otwarty = File::open(plik)?;
+    #[cfg(feature = "proby")]
+    if hamulec::profil_z_ustawien().is_some() {
+        return Ok(Czytnik::Hamowany(hamulec::Czytnik::nowy(otwarty, plik)));
+    }
+    Ok(Czytnik::Dysk(otwarty))
 }
 
 /// Cały plik do pamięci.
 pub fn wczytaj(plik: &Path) -> io::Result<Vec<u8>> {
     let (plik, _) = plik_i_strona(plik);
+    if let Some(dane) = kopie::wczytaj(plik) {
+        return Ok(dane);
+    }
     if telefon::to_telefon(plik) {
         return telefon::wczytaj(plik, NAJWIEKSZY_PLIK);
     }
-    let mut plik = File::open(plik)?;
+    z_dysku(plik)
+}
+
+fn z_dysku(sciezka: &Path) -> io::Result<Vec<u8>> {
+    let mut plik = File::open(sciezka)?;
     let rozmiar = plik.metadata()?.len();
     if rozmiar > NAJWIEKSZY_PLIK {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "plik większy niż 512 MB"));
     }
     let mut dane = Vec::with_capacity(rozmiar as usize);
     plik.read_to_end(&mut dane)?;
+    #[cfg(feature = "proby")]
+    hamulec::caly_plik(sciezka, rozmiar);
     Ok(dane)
 }
 
@@ -461,16 +504,97 @@ pub enum BladOdczytu {
 /// Cały plik, z pewnością, że to ten sam, który był na liście. `rozmiar`: ten z listy.
 pub fn wczytaj_do_druku(plik: &Path, rozmiar: u64) -> Result<Vec<u8>, BladOdczytu> {
     let (plik, _) = plik_i_strona(plik);
+    if let Some(dane) = kopie::wczytaj(plik) {
+        return Ok(dane);
+    }
     if telefon::to_telefon(plik) {
         return telefon::wczytaj_do_druku(plik, NAJWIEKSZY_PLIK)
             .map_err(|_| if telefon::odpowiada(plik) { BladOdczytu::Plik } else { BladOdczytu::Nosnik });
     }
-    match wczytaj(plik) {
+    sprawdzony(plik, rozmiar, z_dysku(plik))
+}
+
+/// Cały plik z dysku albo powód, dla którego go nie ma.
+fn sprawdzony(plik: &Path, rozmiar: u64, dane: io::Result<Vec<u8>>) -> Result<Vec<u8>, BladOdczytu> {
+    match dane {
         Ok(dane) if dane.len() as u64 == rozmiar => Ok(dane),
         // Inny rozmiar niż na liście: ktoś podmienił nośnik na podobny.
         Ok(_) => Err(BladOdczytu::Nosnik),
         Err(_) if plik.parent().is_none_or(|f| std::fs::read_dir(f).is_err()) => Err(BladOdczytu::Nosnik),
         Err(_) => Err(BladOdczytu::Plik),
+    }
+}
+
+/// To samo co [`wczytaj_do_druku`], ale po kawałku. Między kawałkami nośnik jest wolny dla
+/// podglądów, na które klient patrzy.
+pub struct Kawalkami {
+    plik: PathBuf,
+    rozmiar: u64,
+    otwarty: Option<File>,
+    dane: Vec<u8>,
+    ile: u64,
+}
+
+impl Kawalkami {
+    /// Tak długo klient nie zauważy, że nośnik był zajęty czymś innym.
+    const CZAS: Duration = Duration::from_millis(40);
+    const NAJMNIEJ: u64 = 64 << 10;
+    const NAJWIECEJ: u64 = 4 << 20;
+
+    pub fn nowy(plik: &Path, rozmiar: u64) -> Self {
+        Self { plik: plik_i_strona(plik).0.into(), rozmiar, otwarty: None, dane: Vec::new(), ile: 4 * Self::NAJMNIEJ }
+    }
+
+    pub fn plik(&self) -> &Path {
+        &self.plik
+    }
+
+    /// Czy plik leży w telefonie.
+    pub fn telefon(&self) -> bool {
+        #[cfg(feature = "proby")]
+        if hamulec::profil_z_ustawien().is_some_and(|p| p.telefon) {
+            return true;
+        }
+        telefon::to_telefon(&self.plik)
+    }
+
+    /// Gotowy plik albo `None`, gdy to jeszcze nie koniec. Telefon oddaje wszystko naraz, bo
+    /// przerwany odczyt potrafi go zawiesić.
+    pub fn dalej(&mut self) -> Option<Result<Vec<u8>, BladOdczytu>> {
+        if self.telefon() {
+            return Some(wczytaj_do_druku(&self.plik, self.rozmiar));
+        }
+        let od = Instant::now();
+        match self.kawalek() {
+            Ok(true) => {
+                let szybkosc = Self::CZAS.as_secs_f64() / od.elapsed().as_secs_f64().max(1e-4);
+                self.ile = ((self.ile as f64 * szybkosc) as u64).clamp(Self::NAJMNIEJ, Self::NAJWIECEJ);
+                None
+            }
+            Ok(false) => Some(sprawdzony(&self.plik, self.rozmiar, Ok(std::mem::take(&mut self.dane)))),
+            Err(e) => Some(sprawdzony(&self.plik, self.rozmiar, Err(e))),
+        }
+    }
+
+    /// `false`: to był koniec pliku.
+    fn kawalek(&mut self) -> io::Result<bool> {
+        let plik = match &mut self.otwarty {
+            Some(plik) => plik,
+            pusty => pusty.insert(File::open(&self.plik)?),
+        };
+        if self.rozmiar > NAJWIEKSZY_PLIK {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "plik większy niż 512 MB"));
+        }
+        #[cfg(feature = "proby")]
+        if hamulec::profil_z_ustawien().is_some() {
+            let mut hamowany = hamulec::Czytnik::nowy(plik.try_clone()?, &self.plik);
+            hamowany.seek(SeekFrom::Start(self.dane.len() as u64))?;
+            let ile = hamowany.take(self.ile).read_to_end(&mut self.dane)?;
+            return Ok(ile as u64 == self.ile && self.dane.len() as u64 <= self.rozmiar);
+        }
+        let ile = plik.take(self.ile).read_to_end(&mut self.dane)? as u64;
+        // Plik dłuższy niż na liście to już nie ten plik.
+        Ok(ile == self.ile && self.dane.len() as u64 <= self.rozmiar)
     }
 }
 
@@ -606,6 +730,56 @@ mod testy {
         assert_eq!(wczytaj(&strona_pdf(&prawdziwy, 7)).unwrap(), b"pdf");
         assert_eq!(wczytaj_do_druku(&strona_pdf(&prawdziwy, 7), 3).unwrap(), b"pdf");
         fs::remove_file(prawdziwy).unwrap();
+    }
+
+    #[test]
+    fn kawalkami_wychodzi_ten_sam_plik_i_te_same_bledy() {
+        let folder = std::env::temp_dir().join(format!("nosniki-kawalki-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let caly = |plik: &Path, rozmiar| {
+            let mut k = Kawalkami::nowy(plik, rozmiar);
+            let mut ile = 1;
+            loop {
+                match k.dalej() {
+                    Some(wynik) => return (wynik, ile),
+                    None => ile += 1,
+                }
+            }
+        };
+        // Także wtedy, gdy plik kończy się dokładnie razem z kawałkiem.
+        for rozmiar in [1, 256 << 10, 3_000_001] {
+            let (plik, dane) = (folder.join("a.pdf"), (0..rozmiar).map(|i| (i * 7 / 3) as u8).collect::<Vec<_>>());
+            fs::write(&plik, &dane).unwrap();
+            let (wynik, ile) = caly(&strona_pdf(&plik, 2), rozmiar as u64);
+            assert!(wynik.unwrap() == dane);
+            assert!(rozmiar < 1 << 20 || ile > 1);
+            // Podmieniony nośnik: plik jest dłuższy albo krótszy niż na liście.
+            assert_eq!(caly(&plik, rozmiar as u64 + 1).0, Err(BladOdczytu::Nosnik));
+            assert_eq!(caly(&plik, rozmiar as u64 - 1).0, Err(BladOdczytu::Nosnik));
+        }
+        assert_eq!(caly(&folder.join("b.jpg"), 5).0, Err(BladOdczytu::Plik));
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(caly(&folder.join("a.pdf"), 5).0, Err(BladOdczytu::Nosnik));
+    }
+
+    #[test]
+    fn kopia_zastepuje_nosnik_dopoki_jest_cala() {
+        let folder = std::env::temp_dir().join(format!("nosniki-kopia-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (zdjecie, kopia) = (folder.join("nośnik").join("plan.pdf"), folder.join("kopia"));
+        fs::write(&kopia, b"caly").unwrap();
+        zapamietaj_kopie(&strona_pdf(&zdjecie, 1), kopia.clone(), 4);
+        // Folderu „nośnik” nie ma, tak jak po odłączeniu.
+        assert!(ma_kopie(&zdjecie) && ma_kopie(&strona_pdf(&zdjecie, 4)));
+        assert_eq!(wczytaj(&strona_pdf(&zdjecie, 4)).unwrap(), b"caly");
+        let mut dane = Vec::new();
+        otworz(&zdjecie).unwrap().read_to_end(&mut dane).unwrap();
+        assert_eq!((dane.as_slice(), wczytaj_do_druku(&zdjecie, 999)), (b"caly".as_slice(), Ok(b"caly".to_vec())));
+        // Uciętej nikt nie dostanie i program znowu pyta o nośnik.
+        fs::write(&kopia, b"cal").unwrap();
+        assert_eq!(wczytaj_do_druku(&zdjecie, 4), Err(BladOdczytu::Nosnik));
+        assert!(!ma_kopie(&zdjecie));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

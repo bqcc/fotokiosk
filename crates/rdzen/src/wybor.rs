@@ -6,7 +6,10 @@ use crate::{
     obrobka::{Obrobka, Obrot},
     produkty::{Grosze, Kanal, Produkt},
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Numer zdjęcia na liście nośnika. Nie zmienia się przy sortowaniu. Kopia ma numer oryginału,
 /// a w najwyższym bajcie swój własny, więc plik i podgląd są wspólne, a zamówienie osobne.
@@ -124,9 +127,22 @@ pub struct Suma {
 #[derive(Clone, Default)]
 pub struct Wybor {
     pozycje: BTreeMap<(ZdjecieId, Kanal), Pozycja>,
+    wersja: u64,
 }
 
 impl Wybor {
+    /// Inna po każdej zmianie, więc wystarczy porównać liczby, żeby wiedzieć, czy jest co
+    /// zapisać. Nie powtarza się nawet wtedy, gdy klient cofnie zmiany i zrobi inne.
+    pub fn wersja(&self) -> u64 {
+        self.wersja
+    }
+
+    fn zmien(&mut self) -> &mut BTreeMap<(ZdjecieId, Kanal), Pozycja> {
+        static OSTATNIA: AtomicU64 = AtomicU64::new(0);
+        self.wersja = OSTATNIA.fetch_add(1, Ordering::Relaxed) + 1;
+        &mut self.pozycje
+    }
+
     pub fn pozycja(&self, zdjecie: ZdjecieId, kanal: Kanal) -> Option<&Pozycja> {
         self.pozycje.get(&(zdjecie, kanal))
     }
@@ -151,9 +167,9 @@ impl Wybor {
     pub fn ustaw_sztuki(&mut self, zdjecie: ZdjecieId, kanal: Kanal, sztuki: u32) {
         let (klucz, sztuki) = ((zdjecie, kanal), sztuki.min(NAJWIECEJ_SZTUK));
         if sztuki == 0 {
-            self.pozycje.remove(&klucz);
+            self.zmien().remove(&klucz);
         } else {
-            self.pozycje.entry(klucz).or_default().sztuki = sztuki;
+            self.zmien().entry(klucz).or_default().sztuki = sztuki;
         }
     }
 
@@ -174,13 +190,13 @@ impl Wybor {
     }
 
     pub fn ustaw_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal, kadr: Kadr) {
-        if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
+        if let Some(p) = self.zmien().get_mut(&(zdjecie, kanal)) {
             (p.kadr, p.poprzedni) = (Some(kadr), None);
         }
     }
 
     pub fn ustaw_pelny(&mut self, zdjecie: ZdjecieId, kanal: Kanal, pelny: bool) {
-        if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
+        if let Some(p) = self.zmien().get_mut(&(zdjecie, kanal)) {
             p.pelny = pelny;
         }
     }
@@ -192,21 +208,21 @@ impl Wybor {
 
     /// Kadr bez proporcji odbitki. `None`: znowu całe zdjęcie.
     pub fn ustaw_swobodny(&mut self, zdjecie: ZdjecieId, kanal: Kanal, kadr: Option<Kadr>) {
-        if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
+        if let Some(p) = self.zmien().get_mut(&(zdjecie, kanal)) {
             p.swobodny = kadr;
         }
     }
 
     /// To samo co [`Wybor::przestaw_ramke`], ale w kadrze bez proporcji.
     pub fn poloz_swobodny(&mut self, id: ZdjecieId, kanal: Kanal, zdjecie: f32) {
-        if let Some(p) = self.pozycje.get_mut(&(id, kanal)) {
+        if let Some(p) = self.zmien().get_mut(&(id, kanal)) {
             p.swobodny = Some(p.tresc(zdjecie).polozony(zdjecie, p.obrot(zdjecie).granice()));
         }
     }
 
     /// Obrót suwakiem. `zdjecie` to jego szerokość / wysokość.
     pub fn ustaw_kat(&mut self, id: ZdjecieId, kanal: Kanal, kat: f32, zdjecie: f32) {
-        let Some(p) = self.pozycje.get_mut(&(id, kanal)) else { return };
+        let Some(p) = self.zmien().get_mut(&(id, kanal)) else { return };
         p.obrobka.kat = kat;
         if kat == 0.0 {
             // Ramka mogła stać na rogu, którego proste zdjęcie już nie ma.
@@ -219,7 +235,7 @@ impl Wybor {
 
     /// Lustrzane odbicie tego, co klient widzi, razem z ramką i obrotem.
     pub fn odbij(&mut self, zdjecie: ZdjecieId, kanal: Kanal, poziomo: bool) {
-        let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) else { return };
+        let Some(p) = self.zmien().get_mut(&(zdjecie, kanal)) else { return };
         let o = &mut p.obrobka;
         if poziomo { o.poziomo = !o.poziomo } else { o.pionowo = !o.pionowo }
         o.kat = 0.0 - o.kat;
@@ -230,7 +246,7 @@ impl Wybor {
 
     /// Z powrotem zdjęcie takie jak na nośniku, a na nim ramka proponowana przez program.
     pub fn zresetuj_kadr(&mut self, zdjecie: ZdjecieId, kanal: Kanal) {
-        if let Some(p) = self.pozycje.get_mut(&(zdjecie, kanal)) {
+        if let Some(p) = self.zmien().get_mut(&(zdjecie, kanal)) {
             *p = Pozycja { sztuki: p.sztuki, ..Pozycja::default() };
         }
     }
@@ -238,7 +254,7 @@ impl Wybor {
     /// Przestawia ramkę z poziomu na pion albo odwrotnie. Zdjęcie się nie rusza. `zdjecie` to
     /// jego szerokość / wysokość.
     pub fn przestaw_ramke(&mut self, id: ZdjecieId, produkt: &Produkt, zdjecie: f32) {
-        let Some(p) = self.pozycje.get_mut(&(id, produkt.kanal)) else { return };
+        let Some(p) = self.zmien().get_mut(&(id, produkt.kanal)) else { return };
         let teraz = p.kadr.unwrap_or_else(|| Kadr::domyslny(zdjecie, p.odbitka(produkt, zdjecie)));
         p.w_poprzek = !p.w_poprzek;
         let odbitka = p.odbitka(produkt, zdjecie);
@@ -254,11 +270,11 @@ impl Wybor {
 
     /// Przywraca wcześniej zapisaną pozycję.
     pub fn wstaw(&mut self, zdjecie: ZdjecieId, kanal: Kanal, pozycja: Pozycja) {
-        self.pozycje.insert((zdjecie, kanal), pozycja);
+        self.zmien().insert((zdjecie, kanal), pozycja);
     }
 
     pub fn wyczysc(&mut self) {
-        self.pozycje.clear();
+        self.zmien().clear();
     }
 
     /// Zdjęcia i kopie zamówione w jednym formacie, każda kopia za swoim oryginałem.
@@ -341,6 +357,29 @@ mod testy {
         assert!(w.pozycja(9, 204).is_none());
         w.zmien_sztuki(9, 204, -1);
         assert_eq!(w.suma(&formaty).zdjecia, 1);
+    }
+
+    #[test]
+    fn wersja_zmienia_sie_z_kazda_zmiana_i_nigdy_nie_wraca() {
+        let mut w = Wybor::default();
+        let mut znane = vec![w.wersja()];
+        let mut nowa = |w: &Wybor| {
+            assert!(!znane.contains(&w.wersja()));
+            znane.push(w.wersja());
+        };
+        w.zmien_sztuki(7, 204, 1);
+        nowa(&w);
+        // Klient wraca do stanu sprzed zmiany i robi inną.
+        let przed = w.clone();
+        w.ustaw_sztuki(7, 204, 5);
+        nowa(&w);
+        w = przed;
+        w.ustaw_pelny(7, 204, true);
+        nowa(&w);
+        w.odbij(7, 204, true);
+        nowa(&w);
+        w.wyczysc();
+        nowa(&w);
     }
 
     #[test]

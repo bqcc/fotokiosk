@@ -1,6 +1,6 @@
 # Stan prac na 1.01.2027
 
-**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już cała obróbka na pełnym ekranie: kadr, obrót zdjęcia, odbicia i cięcie bez proporcji. Zostało ostrzeżenie o małej rozdzielczości. Powiększania na pełnym ekranie nie będzie, tak zdecydował właściciel. **Etap 7** jest napisany przed etapem 6: program czyta wszystkie formaty zdjęć i dzieli zdjęcia z Androida na grupy. Zostały w nim próby na prawdziwych telefonach, zwłaszcza na iPhonie. Dalej etap 6.
+**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już cała obróbka na pełnym ekranie: kadr, obrót zdjęcia, odbicia i cięcie bez proporcji. Zostało ostrzeżenie o małej rozdzielczości. Powiększania na pełnym ekranie nie będzie, tak zdecydował właściciel. **Etap 7** jest napisany przed etapem 6: program czyta wszystkie formaty zdjęć i dzieli zdjęcia z Androida na grupy. Zostały w nim próby na prawdziwych telefonach, zwłaszcza na iPhonie. **Etap 6** jest w toku: wyjęty nośnik i brak prądu nie gubią już zamówienia. Została poprawka wysłanego zlecenia do 24 godzin, PIN-em obsługi. Potwierdzenie na drukarce EPSON właściciel na razie pominął.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
@@ -34,9 +34,11 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - „Dalej” na liście otwiera ekran **„Sprawdź zdjęcia”**: samo zamówienie, z całego nośnika, bez względu na otwarty folder i filtr. Działają na nim te same narzędzia co na liście. U góry są zakładki z liczbą zdjęć: „Wszystkie” i każdy papier osobno. We „Wszystkich” zdjęcia stoją papier pod papierem, a to samo zdjęcie na dwóch papierach jest tam dwa razy, za każdym razem z kadrem dla swojego papieru. Przy jednym papierze zakładek nie ma.
 - Zdjęcie usunięte przy sprawdzaniu znika, a na dole pojawia się „Cofnij usunięcie”. Przywraca po kolei wszystkie usunięte, od ostatniego, z tym samym kadrem i liczbą sztuk. „Wróć do zdjęć” otwiera listę w tym samym miejscu i z tym samym papierem. Wtedy usuniętych nie można już przywrócić.
 - Wysyłanie: podsumowanie (sam rachunek, bez miniatur), pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
+- **Kopie wybranych zdjęć** powstają w tle od razu po wybraniu. Gdy wszystkie są gotowe, klient może wyjąć nośnik i dokończyć zlecenie bez niego. Gdy kilku brakuje, program mówi, ile zdjęć jest zapisanych, i prosi o nośnik albo pozwala usunąć brakujące. Po podłączeniu nośnika sam wraca do podsumowania. Kopie znikają z dysku po „Zakończ”, a przy odłożonym zleceniu po 24 godzinach.
+- **Brak prądu:** zamówienie zapisuje się po każdej zmianie. Po włączeniu kiosku i podłączeniu tego samego nośnika program pyta, czy wrócić do zlecenia. Wysłane zlecenie już nie wraca.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** ostrzeżenia o małej rozdzielczości, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** poprawki wysłanego zlecenia, ostrzeżenia o małej rozdzielczości, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -64,8 +66,48 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 ### Zostało do wdrożenia
 
 - Uruchamianie serwera razem z Windows i ponowne po awarii. Na razie nikt go nie pilnuje.
-- Dostęp do `C:\ProgramData\Fotokiosk` tylko dla konta kiosku i administratorów. Program sam tego nie ustawia, a `konto.dat` może odszyfrować każde konto na tym samym komputerze.
+- Dostęp do `C:\ProgramData\Fotokiosk` tylko dla konta kiosku i administratorów. Program sam tego nie ustawia, a `konto.dat` może odszyfrować każde konto na tym samym komputerze. W folderze `kopie` leżą też **zdjęcia klientów**, bez szyfrowania (decyzja właściciela), od wybrania do końca zlecenia albo 24 godziny.
 - Prawdziwe konto i ostatni numer z SPC. SPC i `kiosk-serwer` nie mogą działać naraz, bo oba używają portu 1069.
+
+## Kopie i zapis zamówienia
+
+Zasady w `kopie.rs`, wybrane po pomiarach:
+
+1. Zdjęcie, które program i tak przeczytał do ostrego podglądu, kopiuje się z pamięci (ostatnie 200 MB plików). Nośnik nie jest do tego potrzebny.
+2. Resztę program czyta z nośnika tylko wtedy, gdy ekran na nic nie czeka: po jednym zdjęciu, w kawałkach po około 40 ms. Telefon oddaje zdjęcie w całości, bo przerwany odczyt potrafi go zawiesić.
+3. Z pendrive'a, karty i dysku dopiero po załadowaniu całej listy. Z telefonu od razu, w przerwach.
+4. Podczas wysyłania kopiowanie stoi, bo wysyłanie samo czyta to, czego brakuje.
+
+### Pomiary z 1.01.2027
+
+Klient na niby przewija listę 2000 zdjęć, co 2 sekundy staje i wybiera dwa zdjęcia, a w drugiej sekundzie wybiera 100 naraz. Nośnik jest sztucznie spowolniony. Razem przez minutę wybiera 146 zdjęć. Średnie z trzech przebiegów, z gwiazdką jeden przebieg.
+
+| Nośnik i sposób kopiowania | Zdjęcia widać po (mediana) | Widoczne zdjęcia podczas postoju | Lista załadowana | Kopie po minucie |
+|---|---|---|---|---|
+| Pendrive 20 MB/s, bez kopiowania | 184 ms | 89,8% | 65 s | – |
+| od razu, bez ustępowania ekranowi * | 255 ms | 87,0% | 73 s | 14 |
+| w przerwach, bez kopii z pamięci * | 234 ms | 90,2% | 71 s | 12 |
+| w przerwach, z pamięci, także podczas ładowania | 203 ms | 89,6% | 70 s | 110 |
+| **w przerwach, z pamięci, po załadowaniu** | 168 ms | 89,3% | 64 s | 98 |
+| Telefon 28 MB/s, bez kopiowania | 20 ms | 96,0% | 65 s | – |
+| od razu, bez ustępowania ekranowi * | 147 ms | 90,4% | 71 s | 146 |
+| **w przerwach, z pamięci, także podczas ładowania** | 18 ms | 95,5% | 69 s | 146 |
+| w przerwach, z pamięci, po załadowaniu | 27 ms | 96,0% | 65 s | 122 |
+| Stary pendrive 4 MB/s, bez kopiowania * | 559 ms | 70,5% | 137 s | – |
+| od razu, bez ustępowania ekranowi * | 885 ms | 53,5% | 188 s | 5 |
+| w przerwach, z pamięci, także podczas ładowania * | 760 ms | 64,7% | 147 s | 21 |
+| **w przerwach, z pamięci, po załadowaniu** * | 613 ms | 69,2% | 135 s | 20 |
+
+- Ten sam wariant potrafi między przebiegami różnić się o 100–200 ms i 4 punkty procentowe, także bez kopiowania. W ośmiu parach na ostatecznym kodzie (20 MB/s) było średnio 199 ms z kopiowaniem i 220 ms bez, a widocznych zdjęć 89,5% i 88,7%.
+- 300 zdjęć wybranych naraz na liście 500 zdjęć: 263 ms i 83,4% z kopiowaniem, 256 ms i 83,2% bez. Krótsze kawałki (15 ms) i czekanie, aż klient przestanie przewijać (300 ms), niczego nie poprawiły, więc ich nie ma.
+- Klatki: w każdym wariancie 95% do 17,4 ms. Przebieg bez innych programów w tle, z 300 zdjęciami naraz, nie ma żadnej klatki powyżej 25 ms.
+- Na starym pendrivie większość zdjęć nie zdąży się skopiować w ciągu minuty w żadnym wariancie. Trzeba go wtedy zostawić w kiosku do końca wysyłania.
+- Zamówienie z 10 000 zdjęć zajmuje ekranowi 0,4 ms przy każdej zmianie, a zapis na dysk 9 ms w tle.
+- Pamięć programu, najwięcej: 633 MB (wcześniej 405 MB).
+
+### Co sprawdzono w oknie
+
+Z folderem udającym pendrive i telefon (1.01.2027): wyjęcie w trakcie kopiowania 39 zdjęć, powrót nośnika, usunięcie brakujących, wysłanie całego zlecenia bez nośnika, zabicie programu w trakcie kopiowania i zaraz po wysłaniu. Zamówienie i gotowe kopie wróciły, a wysłane zlecenie nie. Powrotu ustawionych kadrów pilnuje test. Potem próba z udawaną maszyną i 2005 zdjęciami przeszła bez uwag.
 
 ## Czego nie sprawdzono
 
@@ -73,16 +115,15 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 
 - **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
 - Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
-- Wyjęcia prawdziwego nośnika w trakcie wysyłania.
+- Wyjęcia prawdziwego nośnika podczas kopiowania i wysyłania, oraz prawdziwego braku prądu. Próby były z udawanym nośnikiem i zabitym programem.
+- **Kopiowania na samym kiosku**, z jego dyskiem HDD i prawdziwym wolnym pendrive'em. Spowolnienie w pomiarach jest sztuczne, a procesor programisty szybszy. Gdyby lista tam zwalniała, porównać `--pomiar-kopii` z `FOTOKIOSK_BEZ_KOPII=1` i bez (opis w [README.md](README.md)).
 - Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Po dodaniu „Drukuj wszystkie” tak samo: 95% do 17,1 ms, a po dodaniu formatów i grup 95% do 17,0 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
 - Wydruku z białymi paskami, z ramką ustawioną w poprzek zdjęcia i ze zdjęciem obróconym podziałką na prawdziwej maszynie.
 - **Płynności podziałki na samym kiosku.** Każdy krok obrotu liczy procesor: na komputerze programisty 3 do 5 ms dla zdjęcia na cały ekran. Kiosk jest wolniejszy. Gdyby obrót szarpał, zmniejszyć podgląd na czas ruchu (`bok_podgladu` w `aplikacja.rs`).
 - „Drukuj wszystkie” na kiosku z kilkoma tysiącami zdjęć i wysłania takiego zlecenia. W oknie próbowano 840 i 500 zdjęć, bez wysyłania.
 - Czytelności nowego wyglądu z prawdziwymi klientami, zwłaszcza starszymi. Dotyczy to też trybu zaznaczania, skrótów „13x18BR”, ekranu „Sprawdź zdjęcia” i obróbki na pełnym ekranie, gdzie strzałki i trzy kropki nie mają podpisu.
-- Wyjęcia nośnika na ekranie „Sprawdź zdjęcia”. Korzysta z tej samej drogi co lista, ale w oknie tego nie próbowano.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych. Zapisu kopii zdjęć pilnuje test, ale odłożenia zlecenia z kopią i powrotu do niego nie próbowano w oknie programu.
-- Wolnych nośników.
 - **Nowych formatów na samym kiosku.** Na komputerze programisty podgląd zdjęcia HEIC 12 Mpx powstaje w 165–236 ms, a miniatura w 2–11 ms, więc lista najpierw pokazuje miniaturę. Plik do druku: 110–130 ms. AVIF, JP2, RAW i strony PDF są szybsze. Kiosk jest wolniejszy.
 - **Grup zdjęć na prawdziwym telefonie.** Próba była na folderze z takimi nazwami, jakie tworzą Android i aplikacje. Producent albo nowa wersja aplikacji może użyć innej nazwy: takie zdjęcia trafią do „Pozostałych”, a nazwę dopisuje się w `zrodla.rs`.
 - **iPhone'a i telefonów innych niż jeden Xiaomi.** Zachowania, których Xiaomi nie pokazał (zawieszenie, inne numery plików po ponownym podłączeniu, rozmiar pliku inny niż na liście), sprawdzają tylko testy na udawanym telefonie. iPhone ustawiony na „Zachowaj oryginały” oddaje HEIC. Program już je czyta, ale z prawdziwego iPhone'a tego nie próbowano.
@@ -128,6 +169,10 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 | `crates/kiosk/src/formaty.rs` | wybór formatu: lista, podgląd rzeczywisty i przycisk papieru |
 | `crates/kiosk/src/kafelki.rs` | zdjęcia na liście i na pełnym ekranie (ramka kadru, panel narzędzi, liczba sztuk, chmurki, podpis), podziałka do obracania, nazwy miesięcy i folderów z „Drukuj wszystkie” (`NazwaGrupy`) i kafelki folderów (`Teczka`) |
 | `crates/kiosk/src/ikony.rs`, `ikony/`, `obrazy/`, `czcionki/` | ikony, krajobraz startowy i czcionka Inter, wbudowane w program |
+| `crates/kiosk/src/kopie.rs` | kopie wybranych zdjęć: co i kiedy czytać, sprzątanie |
+| `crates/kiosk/src/odlozone.rs` | zlecenie odłożone (`.txt`) i zamówienie, nad którym klient pracuje (`.teraz`) |
+| `crates/nosniki/src/kopie.rs` | spis, które zdjęcie ma kopię i gdzie |
+| `crates/nosniki/src/hamulec.rs`, `crates/kiosk/src/pomiar_kopii.rs` | wolny nośnik i klient na niby. Tylko w wersji do prób |
 | `crates/kiosk/src/aplikacja.rs` | stan i decyzje. Przy zmianie wyglądu zwykle nie trzeba go ruszać |
 | `crates/rdzen/src/siatka.rs` | położenie zdjęć, panelu narzędzi, rogów, nazw miesięcy i „Drukuj wszystkie”. Z tych samych liczb korzysta dotyk |
 | `crates/rdzen/src/wybor.rs` | co jest zamówione: sztuki, kadry i kopie zdjęć. Limit 4 formatów (`NAJWIECEJ_FORMATOW`) |
@@ -172,6 +217,9 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 ### Pułapki
 
 - **Telefon nie ma litery dysku ani plików.** Jego zdjęcia mają ścieżki `telefon:\…`, więc `File::open` ich nie otworzy. Wszystko z nośnika czytać przez `nosniki::otworz`, `wczytaj` i `wczytaj_do_druku`.
+- **Te same funkcje oddają kopię z dysku kiosku, gdy już jest.** Dlatego podglądy i wysyłanie działają bez nośnika i nie trzeba o tym pamiętać w innych miejscach.
+- **Każda zmiana w `Wybor` musi przejść przez `zmien()`**, bo po numerze wersji program poznaje, że trzeba zapisać zamówienie i skopiować zdjęcia.
+- **Plik `.teraz` na dysku przy starcie programu oznacza brak prądu.** Kto kończy zlecenie, musi go skasować (`Zapis::usun`), inaczej wysłane zlecenie wróci i klient zamówi je drugi raz.
 - **Strona PDF ma ścieżkę `plik.pdf|003`**, a pierwsza samo `plik.pdf`. Plik i numer rozdziela `nosniki::plik_i_strona`, a nazwę dla klienta podaje `nosniki::nazwa`. Ile stron ma PDF, wiadomo dopiero po jego otwarciu, więc dalsze strony dochodzą do listy w trakcie (`dolaz_strony`).
 - **Szukanie końca pliku w telefonie pobiera cały plik.** Miniaturę i wymiary czytać tylko od początku. Pilnuje tego test w `obraz/src/formaty.rs`.
 - **Bez `heif.dll` obok `kiosk.exe` program się nie uruchomi** i powie dlaczego. Inaczej zdjęcia z iPhone'ów po cichu by się nie otwierały.
@@ -208,7 +256,7 @@ cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 powershell -NoProfile -ExecutionPolicy Bypass -File .\zbuduj.ps1
 ```
 
-Bez `--folder` pomiar odbywa się na podłączonym telefonie. Liczy też, ile razy widoczne zdjęcia zmieniły miejsce: 31.12.2026 na Xiaomi przez PTP przy 2000 px/s i najmniejszych zdjęciach było to 0 (wcześniej 15 razy), a pustych miejsc 0,3–0,8% (wcześniej 64%). Przez MTP, 3531 zdjęć: też 0 przestawień, puste miejsca 2,2%, wszystko załadowane po około 25 s.
+Pomiar zamawia zdjęcia na niby, więc niczego nie zapisuje i nie kopiuje. Kopiowanie mierzy `--pomiar-kopii`, opisany w [README.md](README.md). Bez `--folder` pomiar odbywa się na podłączonym telefonie. Liczy też, ile razy widoczne zdjęcia zmieniły miejsce: 31.12.2026 na Xiaomi przez PTP przy 2000 px/s i najmniejszych zdjęciach było to 0 (wcześniej 15 razy), a pustych miejsc 0,3–0,8% (wcześniej 64%). Przez MTP, 3531 zdjęć: też 0 przestawień, puste miejsca 2,2%, wszystko załadowane po około 25 s.
 
 Pierwsze polecenie dotyka okna i robi zrzut (pozostałe gesty są w `palec.rs`), drugie mierzy płynność, trzecie uruchamia testy i składa folder `do-kiosku`.
 

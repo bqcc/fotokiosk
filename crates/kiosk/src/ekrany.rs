@@ -47,6 +47,7 @@ impl Render for Kiosk {
             pomiar.poczatek_rysowania();
         }
         cx.global::<Dotykane>().zapomnij_miejsca();
+        self.pilnuj_zamowienia();
         let ekran = match self.ekran {
             Ekran::Start => self.start(window, cx),
             Ekran::Format => self.wybor_formatu(window, cx),
@@ -415,26 +416,39 @@ impl Kiosk {
     }
 
     pub fn z_telefonu(&self) -> bool {
+        #[cfg(feature = "proby")]
+        if nosniki::hamulec::profil_z_ustawien().is_some_and(|p| p.telefon) {
+            return true;
+        }
         self.nosnik.as_ref().is_some_and(|n| n.rodzaj == Rodzaj::Telefon)
     }
 
-    pub fn klopot_z_nosnikiem(&self) -> Option<&'static str> {
-        if self.odlaczony && self.z_telefonu() {
-            Some("Telefon nie odpowiada. Odblokuj go i sprawdź kabel, wybór zostaje.")
-        } else if self.blad_listy.is_some() && self.z_telefonu() {
-            Some("Nie można odczytać telefonu. Odblokuj go i podłącz jeszcze raz.")
-        } else if self.odlaczony {
-            Some("Nośnik został odłączony. Podłącz go ponownie, wybór zostaje.")
-        } else if self.blad_listy.is_some() {
-            Some("Nie można odczytać nośnika. Wyjmij go i podłącz jeszcze raz.")
-        } else {
-            None
+    pub fn klopot_z_nosnikiem(&self) -> Option<String> {
+        if !self.odlaczony {
+            let rada = if self.z_telefonu() {
+                "Nie można odczytać telefonu. Odblokuj go i podłącz jeszcze raz."
+            } else {
+                "Nie można odczytać nośnika. Wyjmij go i podłącz jeszcze raz."
+            };
+            return self.blad_listy.is_some().then(|| rada.into());
         }
+        let (co, rada) = if self.z_telefonu() {
+            ("Telefon nie odpowiada.", "Odblokuj go i sprawdź kabel")
+        } else {
+            ("Nośnik został odłączony.", "Podłącz go ponownie")
+        };
+        Some(match self.bez_nosnika {
+            (_, 0) => format!("{co} {rada}."),
+            (zapisane, wszystkie) if zapisane == wszystkie => {
+                format!("{co} Wybrane zdjęcia są zapisane, możesz dokończyć zlecenie.")
+            }
+            (zapisane, wszystkie) => format!("{co} {rada}. Zapisane zdjęcia: {zapisane} z {wszystkie}."),
+        })
     }
 
     pub fn komunikat(&self) -> Option<String> {
         if let Some(klopot) = self.klopot_z_nosnikiem() {
-            return Some(klopot.into());
+            return Some(klopot);
         }
         if self.brakuje() > 0 {
             return Some(format!("Na nośniku nie ma już części zdjęć z odłożonego zlecenia: {}", self.brakuje()));
@@ -877,17 +891,39 @@ impl Kiosk {
                     None => ("Zakończ próbę", Wyglad::Glowny),
                 }),
             },
+            Okno::BrakujeZdjec => {
+                let (zapisane, wszystkie) = self.bez_nosnika;
+                let telefon = self.z_telefonu();
+                let mut tresc = vec![format!("Zapisane zdjęcia: {zapisane} z {wszystkie}.")];
+                if zapisane > 0 {
+                    let bez = if telefon { "telefonu" } else { "nośnika" };
+                    tresc.push(format!("Bez {bez} możesz zamówić tylko zapisane."));
+                }
+                Pytanie {
+                    znak: if telefon { ikony::TELEFON } else { ikony::PENDRIVE },
+                    tytul: if telefon { "Podłącz ponownie telefon" } else { "Podłącz ponownie nośnik" },
+                    tresc,
+                    zostan: Some("Wróć do sprawdzania"),
+                    dalej: (zapisane > 0).then_some(("Usuń brakujące", Wyglad::Grozny)),
+                }
+            }
             Okno::Wysylanie => Pytanie {
                 znak: ikony::ZDJECIA,
                 tytul: "Przygotowuję zdjęcia",
-                tresc: vec!["Nie odłączaj nośnika.".into()],
+                tresc: match self.bez_nosnika {
+                    _ if self.odlaczony => vec![],
+                    (zapisane, wszystkie) if zapisane == wszystkie => vec!["Możesz już odłączyć nośnik.".into()],
+                    _ => vec!["Nie odłączaj nośnika.".into()],
+                },
                 zostan: Some(if self.przerywanie() { "Przerywam…" } else { "Przerwij" }),
                 dalej: None,
             },
             Okno::Wyslane => Pytanie {
                 znak: ikony::PTASZEK,
                 tytul: "Zlecenie przekazane do realizacji",
-                tresc: vec![format!("Razem: {obecne}, {}", suma.cena), "Możesz odłączyć nośnik.".into()],
+                tresc: std::iter::once(format!("Razem: {obecne}, {}", suma.cena))
+                    .chain((!self.odlaczony).then(|| "Możesz odłączyć nośnik.".into()))
+                    .collect(),
                 zostan: None,
                 dalej: Some(("Zakończ", Wyglad::Dalej)),
             },

@@ -8,7 +8,8 @@ use crate::{
     filtr::Szkic,
     formaty::{Odbitki, WidokFormatow},
     kafelki::{NA_PASKU_POLE, OKLADKA},
-    odlozone::{self, Odlozone, Zapisana},
+    kopie::Kopie,
+    odlozone::{self, Odlozone, Zamowienie, Zapis, Zapisana},
     podglady::{Podglady, Poznane, Strony, Widok, Wpis, Wynik},
     pomiar::Pomiar,
 };
@@ -119,6 +120,8 @@ pub enum Okno {
     NieOdlozono,
     /// Z tego nośnika jest zlecenie odłożone w ciągu ostatnich 24 godzin.
     Przywrocic,
+    /// Nośnik jest odłączony, a części zamówionych zdjęć program nie zdążył zapisać.
+    BrakujeZdjec,
     /// Zdjęcia się przygotowują.
     Wysylanie,
     Wyslane,
@@ -201,6 +204,8 @@ pub enum Wiadomosc {
     /// I ile zdjęć jeszcze na to czeka.
     Poznane(u32, Poznane, usize),
     Podglad(Wynik),
+    /// Przybyła kopia wybranego zdjęcia.
+    Skopiowano,
     /// Tyle pozycji zlecenia jest już przygotowanych.
     Postep(u32, usize),
     Wyslane(u32, Result<u16, zlecenia::Blad>),
@@ -229,11 +234,20 @@ pub struct Kiosk {
     /// Pozycje wracającego zlecenia, których zdjęć lista jeszcze nie podała.
     do_przywrocenia: HashMap<(String, u64), Vec<Zapisana>>,
     przywrocone: bool,
+    /// Zapisuje zamówienie po każdej zmianie, na wypadek braku prądu.
+    zapis: Zapis,
+    pub kopie: Kopie,
+    /// Co ostatnio dostały: wersja wyboru, papiery i miejsce nośnika.
+    zapisane: (u64, Vec<Kanal>, PathBuf),
+    /// Ile zamówionych zdjęć da się wydrukować bez nośnika i ile jest wszystkich. Liczone tylko
+    /// wtedy, gdy klient to widzi.
+    pub bez_nosnika: (usize, usize),
 
     sesja: u32,
     /// Przerywa wątki czytające ten nośnik.
     przerwij: Arc<AtomicBool>,
-    pub zdjecia: Vec<Plik>,
+    /// Wspólne z wątkami, które zapisują zamówienie.
+    pub zdjecia: Arc<Vec<Plik>>,
     /// Szerokość / wysokość każdego zdjęcia. Zero: jeszcze nieznana.
     pub proporcje: Vec<f32>,
     /// Dzień zrobienia każdego zdjęcia. Policzony raz, bo filtr i podpisy pytają o niego ciągle.
@@ -343,10 +357,15 @@ impl Kiosk {
         podglady: Podglady,
         kanal: async_channel::Sender<Wiadomosc>,
         folder_odlozonych: PathBuf,
+        kopie: Kopie,
         wysylka: Option<Wysylka>,
         pomiar: Option<Pomiar>,
     ) -> Self {
         Self {
+            zapis: Zapis::nowy(folder_odlozonych.clone(), kopie.clone()),
+            kopie,
+            zapisane: Default::default(),
+            bez_nosnika: (0, 0),
             produkty,
             ekran: Ekran::Start,
             okno: None,
@@ -363,7 +382,7 @@ impl Kiosk {
             przywrocone: false,
             sesja: 0,
             przerwij: Arc::default(),
-            zdjecia: Vec::new(),
+            zdjecia: Arc::default(),
             proporcje: Vec::new(),
             dni: Vec::new(),
             zrodla: Vec::new(),
@@ -441,7 +460,7 @@ impl Kiosk {
                 let korzen = self.nosnik.as_ref().map_or(Path::new(""), |n| &n.sciezka);
                 let zrodlo = |p: &Plik| Zrodlo::ze_sciezki(p.sciezka.strip_prefix(korzen).unwrap_or(&p.sciezka));
                 self.zrodla.extend(pliki.iter().map(zrodlo));
-                self.zdjecia.extend(pliki);
+                Arc::make_mut(&mut self.zdjecia).extend(pliki);
                 self.proporcje.resize(self.zdjecia.len(), 0.0);
                 self.dopasuj_przywracane(od);
                 // Sprawdzane zamówienie nie zależy od tego, co jeszcze jest na nośniku.
@@ -469,6 +488,9 @@ impl Kiosk {
                     self.poznaj_proporcje(id, p);
                 }
             }
+            // Kopii przybywa kilka na sekundę. Ekran rysuje się od nowa tylko wtedy, gdy ją pokazuje.
+            Wiadomosc::Skopiowano if self.widac_kopie() => self.policz_kopie(),
+            Wiadomosc::Skopiowano => return,
             // Wątki kończą w dowolnej kolejności, a licznik ma tylko rosnąć.
             Wiadomosc::Postep(sesja, gotowe) if sesja == self.sesja => self.postep.0 = self.postep.0.max(gotowe),
             Wiadomosc::Wyslane(sesja, wynik) if sesja == self.sesja => self.po_wyslaniu(wynik),
@@ -508,6 +530,12 @@ impl Kiosk {
                 }
             }
             self.odlaczony = teraz.is_none();
+            self.kopie.odlaczony(self.odlaczony);
+            self.policz_kopie();
+            if !self.odlaczony && self.okno == Some(Okno::BrakujeZdjec) {
+                // Na to okno czekało. Reszta zdjęć przeczyta się przy wysyłaniu.
+                self.okno = Some(Okno::Podsumowanie);
+            }
         }
         if self.czeka.as_ref().is_some_and(|n| !lista.contains(n)) {
             self.czeka = None;
@@ -521,6 +549,8 @@ impl Kiosk {
             // Najpierw klient musi zobaczyć, co się stało z jego zleceniem.
             self.czeka = wlozony.or(self.czeka.take());
         } else if let Some(moj) = od_nowa {
+            // Klient mógł już coś wybrać. Program zapyta, czy do tego wrócić.
+            _ = self.odloz();
             self.otworz(moj, window, cx);
         } else if let Some(nowy) = wlozony
             && self.pomiar.is_none()
@@ -546,7 +576,7 @@ impl Kiosk {
 
     fn przenies(&mut self, skad: &Nosnik, dokad: Nosnik) {
         if skad.sciezka != dokad.sciezka {
-            for plik in &mut self.zdjecia {
+            for plik in Arc::make_mut(&mut self.zdjecia) {
                 if let Ok(reszta) = plik.sciezka.strip_prefix(&skad.sciezka) {
                     plik.sciezka = dokad.sciezka.join(reszta);
                 }
@@ -568,6 +598,7 @@ impl Kiosk {
             let wynik = nosniki::czytaj_liste(&korzen, &przerwij, porcja).map(drop);
             _ = kanal.send_blocking(Wiadomosc::KoniecListy(sesja, wynik));
         });
+        self.kopie.ustaw_nosnik(Some(nosnik.clone()));
         self.nosnik = Some(nosnik);
         self.ekran = Ekran::Format;
         cx.notify();
@@ -579,7 +610,13 @@ impl Kiosk {
         self.przerwij = Arc::default();
         self.sesja += 1;
         self.podglady.zacznij_od_nowa(window, cx);
-        self.zdjecia.clear();
+        self.kopie.ustaw_nosnik(None);
+        if let Some(nosnik) = self.nosnik.take() {
+            self.zapis.usun(nosnik);
+        }
+        self.zapisane = Default::default();
+        self.bez_nosnika = (0, 0);
+        self.zdjecia = Arc::default();
         self.proporcje.clear();
         self.dni.clear();
         self.zrodla.clear();
@@ -610,7 +647,6 @@ impl Kiosk {
         self.kafle = Kafle::default();
         self.lista_gotowa = false;
         self.blad_listy = None;
-        self.nosnik = None;
         self.odlaczony = false;
         self.zamowienie = true;
         self.zamowienie_klienta = false;
@@ -720,6 +756,9 @@ impl Kiosk {
         self.postep = (0, pozycje.len());
         self.niepowodzenie = None;
         self.okno = Some(Okno::Wysylanie);
+        // Wysyłanie samo czyta to, czego jeszcze nie skopiowano. Dwa odczyty by sobie przeszkadzały.
+        self.kopie.wstrzymaj(true);
+        self.policz_kopie();
         let (sesja, kanal, przerwij) = (self.sesja, self.kanal.clone(), self.przerwij_wysylke.clone());
         std::thread::spawn(move || {
             let postep = |gotowe| _ = kanal.send_blocking(Wiadomosc::Postep(sesja, gotowe));
@@ -733,12 +772,16 @@ impl Kiosk {
     }
 
     fn po_wyslaniu(&mut self, wynik: Result<u16, zlecenia::Blad>) {
+        self.kopie.wstrzymaj(wynik.is_ok());
         self.okno = match wynik {
             Ok(numer) => {
                 // Odłożona kopia zniknęłaby dopiero po „Zakończ”. Do tego czasu klient mógłby
                 // wyjąć nośnik, włożyć go znowu i zamówić to samo drugi raz.
                 if let Some(nosnik) = self.nosnik.as_ref().filter(|_| self.przywrocone) {
                     odlozone::usun(&self.folder_odlozonych, nosnik);
+                }
+                if let Some(nosnik) = &self.nosnik {
+                    self.zapis.usun(nosnik.clone());
                 }
                 self.numer_zlecenia = numer;
                 Some(Okno::Wyslane)
@@ -764,10 +807,14 @@ impl Kiosk {
         }
     }
 
-    /// Zabiera złe zdjęcia z zamówienia i pokazuje podsumowanie z nową ceną.
     fn usun_zle_zdjecia(&mut self) {
         let zle: HashSet<_> = self.zle_zdjecia().iter().cloned().collect();
-        let usuwane: Vec<_> = self.wybor.pozycje().filter(|p| zle.contains(&self.zdjecia[plik(p.0)].sciezka)).collect();
+        self.usun_z_zamowienia(|sciezka| zle.contains(sciezka));
+    }
+
+    /// Zabiera zdjęcia z zamówienia i pokazuje podsumowanie z nową ceną.
+    fn usun_z_zamowienia(&mut self, zbedne: impl Fn(&Path) -> bool) {
+        let usuwane: Vec<_> = self.wybor.pozycje().filter(|p| zbedne(&self.zdjecia[plik(p.0)].sciezka)).collect();
         let usuwane: Vec<_> = usuwane.into_iter().map(|(id, kanal, p)| (id, kanal, -(p.sztuki as i32))).collect();
         usuwane.into_iter().for_each(|(id, kanal, zmiana)| self.wybor.zmien_sztuki(id, kanal, zmiana));
         self.niepowodzenie = None;
@@ -804,7 +851,7 @@ impl Kiosk {
                 self.przerwij_wysylke.store(true, Ordering::Relaxed);
                 self.okno = Some(Okno::Wysylanie);
             }
-            Some(Okno::NieWyslano) => self.okno = self.pytanie_o_nowe(),
+            Some(Okno::NieWyslano | Okno::BrakujeZdjec) => self.okno = self.pytanie_o_nowe(),
             Some(Okno::NoweZlecenie | Okno::NieOdlozono) => {
                 self.czeka = None;
                 // Pytanie, które przerwało włożenie nośnika.
@@ -841,8 +888,14 @@ impl Kiosk {
             Some(Okno::InnyFormat) => self.zmien_format_zaznaczonych(),
             Some(Okno::DrukujWszystkie) => self.drukuj_wszystkie(),
             Some(Okno::NieWyslano) if !self.zle_zdjecia().is_empty() => self.usun_zle_zdjecia(),
+            Some(Okno::BrakujeZdjec) => self.usun_z_zamowienia(|sciezka| !nosniki::ma_kopie(sciezka)),
             Some(Okno::Podsumowanie | Okno::NieWyslano) if let Some(wysylka) = self.wysylka.clone() => {
-                self.wyslij(wysylka);
+                self.policz_kopie();
+                if self.odlaczony && self.bez_nosnika.0 < self.bez_nosnika.1 {
+                    self.okno = Some(Okno::BrakujeZdjec);
+                } else {
+                    self.wyslij(wysylka);
+                }
             }
             Some(Okno::CzyZakonczyc | Okno::Podsumowanie | Okno::Wyslane) => self.zakoncz(window, cx),
             Some(Okno::NoweZlecenie) if self.odloz().is_err() => self.okno = Some(Okno::NieOdlozono),
@@ -869,27 +922,67 @@ impl Kiosk {
 
     /// Zapisuje obecny wybór na 24 godziny. Bez wybranych zdjęć nie ma czego odkładać.
     fn odloz(&self) -> std::io::Result<()> {
-        let Some(nosnik) = &self.nosnik else { return Ok(()) };
-        let mut pozycje: Vec<_> = self
-            .wybor
-            .pozycje()
-            .map(|(id, kanal, p)| Zapisana { plik: self.znak_pliku(id), kopia: numer_kopii(id), kanal, pozycja: *p })
-            .collect();
-        // Zdjęcia z przywracanego zlecenia, do których lista jeszcze nie doszła.
-        pozycje.extend(self.do_przywrocenia.values().flatten().cloned());
-        if pozycje.is_empty() {
+        let Some(zamowienie) = self.zamowienie_teraz() else { return Ok(()) };
+        let zlecenie = zamowienie.do_zapisu();
+        if zlecenie.pozycje.is_empty() {
             return Ok(());
         }
-        let zlecenie = Odlozone { formaty: self.formaty.clone(), pozycje };
-        odlozone::zapisz(&self.folder_odlozonych, nosnik, &zlecenie)
+        odlozone::zapisz(&self.folder_odlozonych, &zamowienie.nosnik, &zlecenie)
+    }
+
+    fn zamowienie_teraz(&self) -> Option<Zamowienie> {
+        Some(Zamowienie {
+            nosnik: self.nosnik.clone()?,
+            formaty: self.formaty.clone(),
+            wybor: self.wybor.clone(),
+            zdjecia: self.zdjecia.clone(),
+            // Zdjęcia z przywracanego zlecenia, do których lista jeszcze nie doszła.
+            czekaja: self.do_przywrocenia.values().flatten().cloned().collect(),
+        })
+    }
+
+    /// Raz na klatkę: każda zmiana zamówienia od razu trafia do wątków, które zapisują je na
+    /// dysku i kopiują zdjęcia. Ruch ramki dopiero po puszczeniu palca.
+    pub fn pilnuj_zamowienia(&mut self) {
+        let Some(nosnik) = &self.nosnik else { return };
+        if self.pomiar.as_ref().is_some_and(|p| !p.z_kopiami()) {
+            return;
+        }
+        let (wersja, formaty, miejsce) = &self.zapisane;
+        let bez_zmian = *wersja == self.wybor.wersja() && *formaty == self.formaty && *miejsce == nosnik.sciezka;
+        // Po wysłaniu nie ma już czego pilnować. Zapisane jeszcze raz wróciłoby jako nowe.
+        if bez_zmian || self.gesty.zajete() || matches!(self.okno, Some(Okno::Wysylanie | Okno::Wyslane)) {
+            return;
+        }
+        self.zapisane = (self.wybor.wersja(), self.formaty.clone(), nosnik.sciezka.clone());
+        if let Some(zamowienie) = self.zamowienie_teraz().map(Arc::new) {
+            self.kopie.zamowienie(zamowienie.clone());
+            self.zapis.zapisz(zamowienie);
+        }
+    }
+
+    /// Klient czyta właśnie, czy może obejść się bez nośnika.
+    fn widac_kopie(&self) -> bool {
+        self.odlaczony || self.okno == Some(Okno::Wysylanie)
+    }
+
+    fn policz_kopie(&mut self) {
+        if !self.widac_kopie() {
+            return;
+        }
+        let zamowione = self.wybor.pozycje().filter(|(_, kanal, _)| self.formaty.contains(kanal));
+        let pliki: HashSet<_> = zamowione.map(|(id, ..)| plik(id)).collect();
+        let z_kopia = pliki.iter().filter(|&&nr| nosniki::ma_kopie(&self.zdjecia[nr].sciezka)).count();
+        self.bez_nosnika = (z_kopia, pliki.len());
     }
 
     /// Po czym poznać to samo zdjęcie po ponownym włożeniu nośnika.
     fn znak_pliku(&self, id: ZdjecieId) -> (String, u64) {
-        let plik = &self.zdjecia[plik(id)];
-        let korzen = self.nosnik.as_ref().map(|n| n.sciezka.as_path());
-        let sciezka = korzen.and_then(|k| plik.sciezka.strip_prefix(k).ok()).unwrap_or(&plik.sciezka);
-        (sciezka.to_string_lossy().into_owned(), plik.rozmiar)
+        let opis = &self.zdjecia[plik(id)];
+        match &self.nosnik {
+            Some(nosnik) => odlozone::znak_pliku(nosnik, opis),
+            None => (opis.sciezka.to_string_lossy().into_owned(), opis.rozmiar),
+        }
     }
 
     fn przywroc(&mut self, cx: &mut Context<Self>) {
@@ -959,6 +1052,11 @@ impl Kiosk {
         trwa.then(|| self.zdjecia.len() - self.do_poznania)
     }
 
+    #[cfg(feature = "proby")]
+    pub fn do_poznania(&self) -> usize {
+        self.do_poznania
+    }
+
     fn poznaj_proporcje(&mut self, id: ZdjecieId, proporcja: f32) {
         let stara = &mut self.proporcje[id as usize];
         if (*stara - proporcja).abs() > 0.005 {
@@ -989,7 +1087,7 @@ impl Kiosk {
             for (nr, proporcja) in dalsze.into_iter().enumerate() {
                 self.rozlozone.insert(self.zdjecia.len() as ZdjecieId);
                 let sciezka = nosniki::strona_pdf(&pierwsza.sciezka, nr + 1);
-                self.zdjecia.push(Plik { sciezka, ..pierwsza.clone() });
+                Arc::make_mut(&mut self.zdjecia).push(Plik { sciezka, ..pierwsza.clone() });
                 self.proporcje.push(proporcja);
                 self.dni.push(dzien);
                 self.zrodla.push(zrodlo);

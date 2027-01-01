@@ -18,4 +18,4 @@ image.workspace = true
 
 [features]
 # Tylko do prób: okno otwiera się pod innymi i przyjmuje palce od `palec` w trybie cichym.
-proby = []
+proby = ["nosniki/proby"]

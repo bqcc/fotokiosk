@@ -1,20 +1,28 @@
 //! Zlecenie odłożone, gdy ktoś włożył inny nośnik. Czeka 24 godziny, a wraca dopiero po
 //! podłączeniu tego samego nośnika, więc następny klient go nie zobaczy.
 //!
-//! W pliku są nazwy zdjęć, liczby sztuk i kadry, bez samych zdjęć.
+//! Obok leży zamówienie, nad którym klient właśnie pracuje ([`TERAZ`]), zapisywane po każdej
+//! zmianie. Kto skończy albo odłoży zlecenie, kasuje je. Jeśli więc jest na dysku przy starcie
+//! programu, to znaczy, że kiosk stracił prąd, i staje się zleceniem odłożonym.
+//!
+//! W pliku są nazwy zdjęć, liczby sztuk i kadry, bez samych zdjęć. Zdjęcia trzyma `kopie`.
 
-use nosniki::{Nosnik, Rodzaj};
+use crate::kopie::Kopie;
+use nosniki::{Nosnik, Plik, Rodzaj};
 use rdzen::{
     kadr::Kadr,
     obrobka::Obrobka,
     produkty::Kanal,
-    wybor::{NAJWIECEJ_KOPII, Pozycja},
+    wybor::{self, NAJWIECEJ_KOPII, Pozycja, Wybor, ZdjecieId, numer_kopii},
 };
 use std::{
-    fs,
+    collections::VecDeque,
+    fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    thread,
     time::{Duration, SystemTime},
 };
 
@@ -27,6 +35,10 @@ const W_POPRZEK: &str = "w-poprzek";
 const POZIOMO: &str = "poziomo";
 const PIONOWO: &str = "pionowo";
 const NAGLOWEK: &str = "fotokiosk-odlozone 5";
+/// Rozszerzenie zlecenia, które czeka na powrót klienta.
+const ODLOZONE: &str = "txt";
+/// Rozszerzenie zamówienia, nad którym klient teraz pracuje.
+const TERAZ: &str = "teraz";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zapisana {
@@ -44,8 +56,37 @@ pub struct Odlozone {
     pub pozycje: Vec<Zapisana>,
 }
 
-fn plik(folder: &Path, nosnik: &Nosnik) -> PathBuf {
-    let klucz = match (nosnik.rodzaj, nosnik.numer_seryjny) {
+/// Zamówienie w jednej chwili. Robi się je szybko, bo lista zdjęć jest wspólna, a całą resztę
+/// pracy wykonują wątki, które je dostaną.
+pub struct Zamowienie {
+    pub nosnik: Nosnik,
+    pub formaty: Vec<Kanal>,
+    pub wybor: Wybor,
+    pub zdjecia: Arc<Vec<Plik>>,
+    /// Pozycje wracającego zlecenia, których zdjęć lista jeszcze nie podała.
+    pub czekaja: Vec<Zapisana>,
+}
+
+impl Zamowienie {
+    pub fn do_zapisu(&self) -> Odlozone {
+        let zapisana = |(id, kanal, p): (ZdjecieId, Kanal, &Pozycja)| {
+            let plik = znak_pliku(&self.nosnik, &self.zdjecia[wybor::plik(id)]);
+            Zapisana { plik, kopia: numer_kopii(id), kanal, pozycja: *p }
+        };
+        let pozycje = self.wybor.pozycje().map(zapisana).chain(self.czekaja.iter().cloned()).collect();
+        Odlozone { formaty: self.formaty.clone(), pozycje }
+    }
+}
+
+/// Po czym poznać to samo zdjęcie po ponownym włożeniu nośnika: ścieżka względem niego i rozmiar.
+pub fn znak_pliku(nosnik: &Nosnik, plik: &Plik) -> (String, u64) {
+    let sciezka = plik.sciezka.strip_prefix(&nosnik.sciezka).unwrap_or(&plik.sciezka);
+    (sciezka.to_string_lossy().into_owned(), plik.rozmiar)
+}
+
+/// Nazwa, pod którą program pamięta ten nośnik.
+pub fn klucz(nosnik: &Nosnik) -> String {
+    match (nosnik.rodzaj, nosnik.numer_seryjny) {
         (Rodzaj::Folder, _) => {
             let mut h = DefaultHasher::new();
             nosnik.sciezka.hash(&mut h);
@@ -54,11 +95,19 @@ fn plik(folder: &Path, nosnik: &Nosnik) -> PathBuf {
         // Nośnik bez numeru seryjnego poznajemy chociaż po pojemności.
         (_, 0) => format!("bez-numeru-{}", nosnik.pojemnosc),
         (_, numer) => format!("{numer:08x}"),
-    };
-    folder.join(klucz + ".txt")
+    }
+}
+
+/// Czy na klienta z tym nośnikiem czeka zamówienie.
+pub fn czeka(folder: &Path, klucz: &str) -> bool {
+    [ODLOZONE, TERAZ].iter().any(|r| folder.join(format!("{klucz}.{r}")).exists())
 }
 
 pub fn zapisz(folder: &Path, nosnik: &Nosnik, zlecenie: &Odlozone) -> io::Result<()> {
+    zapisz_jako(folder, &format!("{}.{ODLOZONE}", klucz(nosnik)), zlecenie)
+}
+
+fn zapisz_jako(folder: &Path, nazwa: &str, zlecenie: &Odlozone) -> io::Result<()> {
     let mut tekst = format!("{NAGLOWEK}\n");
     let formaty: Vec<_> = zlecenie.formaty.iter().map(Kanal::to_string).collect();
     tekst += &format!("{}\n", formaty.join(" "));
@@ -74,24 +123,118 @@ pub fn zapisz(folder: &Path, nosnik: &Nosnik, zlecenie: &Odlozone) -> io::Result
     }
     fs::create_dir_all(folder)?;
     // Zamiana gotowego pliku: przerwany zapis nie zniszczy poprzedniego zlecenia.
-    let cel = plik(folder, nosnik);
-    let roboczy = cel.with_extension("tmp");
-    fs::write(&roboczy, tekst)?;
-    fs::rename(roboczy, cel)
+    let roboczy = folder.join(format!("{nazwa}.tmp"));
+    zapisz_na_dysk(&roboczy, tekst.as_bytes())?;
+    fs::rename(roboczy, folder.join(nazwa))
+}
+
+/// Plik na pewno jest na dysku, a nie tylko w pamięci Windows, więc przeżyje brak prądu.
+pub fn zapisz_na_dysk(plik: &Path, dane: &[u8]) -> io::Result<()> {
+    let mut plik = File::create(plik)?;
+    plik.write_all(dane)?;
+    plik.sync_all()
+}
+
+/// Raz, przy starcie programu: zamówienie, którego nikt nie skończył, staje się odłożonym.
+pub fn po_awarii(folder: &Path) {
+    let Ok(pliki) = fs::read_dir(folder) else { return };
+    for teraz in pliki.flatten().map(|p| p.path()).filter(|p| p.extension().is_some_and(|r| r == TERAZ)) {
+        let poprawne = fs::read_to_string(&teraz).is_ok_and(|t| odczytaj(&t).is_some());
+        if !(poprawne && fs::rename(&teraz, teraz.with_extension(ODLOZONE)).is_ok()) {
+            _ = fs::remove_file(teraz);
+        }
+    }
 }
 
 /// Odłożone zlecenie z tego nośnika i czas, który minął.
 pub fn wczytaj(folder: &Path, nosnik: &Nosnik) -> Option<(Odlozone, Duration)> {
-    let plik = plik(folder, nosnik);
-    let minelo = wiek(&plik)?;
+    let odlozone = folder.join(format!("{}.{ODLOZONE}", klucz(nosnik)));
+    let minelo = wiek(&odlozone)?;
     if minelo >= WAZNE {
         return None;
     }
-    Some((odczytaj(&fs::read_to_string(plik).ok()?)?, minelo))
+    Some((odczytaj(&fs::read_to_string(odlozone).ok()?)?, minelo))
 }
 
 pub fn usun(folder: &Path, nosnik: &Nosnik) {
-    _ = fs::remove_file(plik(folder, nosnik));
+    skasuj(&folder.join(format!("{}.{ODLOZONE}", klucz(nosnik))));
+}
+
+/// Sam wpis w folderze Windows kasuje na dysku dopiero po kilku sekundach. Gdyby w tym czasie
+/// zabrakło prądu, wysłane zlecenie wróciłoby i klient zamówiłby to samo drugi raz. Dlatego plik
+/// najpierw robi się pusty.
+fn skasuj(plik: &Path) {
+    if let Ok(otwarty) = File::options().write(true).open(plik) {
+        _ = otwarty.set_len(0).and_then(|()| otwarty.sync_all());
+    }
+    _ = fs::remove_file(plik);
+}
+
+enum Polecenie {
+    Zapisz(Arc<Zamowienie>),
+    Usun(Nosnik),
+}
+
+/// Zapisuje w tle zamówienie, nad którym klient pracuje. Ekran na dysk nie czeka.
+#[derive(Clone)]
+pub struct Zapis(Arc<(Mutex<VecDeque<Polecenie>>, Condvar)>);
+
+impl Zapis {
+    pub fn nowy(folder: PathBuf, kopie: Kopie) -> Self {
+        let zapis = Self(Arc::default());
+        let polecenia = zapis.0.clone();
+        let praca = move || {
+            loop {
+                let polecenie = {
+                    let kolejka = polecenia.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    let pusta = |k: &mut VecDeque<Polecenie>| k.is_empty();
+                    let mut kolejka = polecenia.1.wait_while(kolejka, pusta).unwrap_or_else(PoisonError::into_inner);
+                    kolejka.pop_front()
+                };
+                wykonaj(&folder, polecenie, &kopie);
+            }
+        };
+        thread::Builder::new().spawn(praca).expect("wątek zapisu zamówienia");
+        zapis
+    }
+
+    /// Gdy dysk nie nadąża, liczy się tylko najnowsze.
+    pub fn zapisz(&self, zamowienie: Arc<Zamowienie>) {
+        self.zlec(Polecenie::Zapisz(zamowienie));
+    }
+
+    /// Klient skończył albo odłożył to zlecenie.
+    pub fn usun(&self, nosnik: Nosnik) {
+        self.zlec(Polecenie::Usun(nosnik));
+    }
+
+    fn zlec(&self, nowe: Polecenie) {
+        let mut kolejka = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kolejka.retain(|p| !matches!(p, Polecenie::Zapisz(_)));
+        kolejka.push_back(nowe);
+        self.0.1.notify_one();
+    }
+}
+
+fn wykonaj(folder: &Path, polecenie: Option<Polecenie>, kopie: &Kopie) {
+    let plik = |nosnik| format!("{}.{TERAZ}", klucz(nosnik));
+    match polecenie {
+        Some(Polecenie::Zapisz(z)) => {
+            let zlecenie = z.do_zapisu();
+            if zlecenie.pozycje.is_empty() {
+                skasuj(&folder.join(plik(&z.nosnik)));
+            } else if let Err(e) = zapisz_jako(folder, &plik(&z.nosnik), &zlecenie) {
+                // Klient pracuje dalej, tylko brak prądu byłby teraz groźny.
+                eprintln!("Nie zapisano zamówienia: {e}");
+            }
+        }
+        Some(Polecenie::Usun(nosnik)) => {
+            skasuj(&folder.join(plik(&nosnik)));
+            // Dopiero teraz wiadomo, czy kopie zdjęć są jeszcze komuś potrzebne.
+            kopie.posprzataj();
+        }
+        None => {}
+    }
 }
 
 /// Kasuje zlecenia starsze niż 24 godziny.
@@ -193,9 +336,10 @@ mod testy {
         assert_eq!(wczytaj(&folder, &przeniesiona).unwrap().0, zlecenie());
         assert!(wczytaj(&folder, &karta(8)).is_none());
 
+        let plik = folder.join(klucz(&karta(7)) + ".txt");
         let postarz = |godzin: u64| {
             let kiedy = SystemTime::now() - Duration::from_secs(godzin * 3600);
-            fs::File::options().write(true).open(plik(&folder, &karta(7))).unwrap().set_modified(kiedy).unwrap();
+            fs::File::options().write(true).open(&plik).unwrap().set_modified(kiedy).unwrap();
         };
         postarz(23);
         posprzataj(&folder);
@@ -203,11 +347,80 @@ mod testy {
         postarz(24);
         assert!(wczytaj(&folder, &karta(7)).is_none());
         posprzataj(&folder);
-        assert!(!plik(&folder, &karta(7)).exists());
+        assert!(!plik.exists());
 
         zapisz(&folder, &karta(7), &zlecenie()).unwrap();
         usun(&folder, &karta(7));
         assert!(wczytaj(&folder, &karta(7)).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn zamowienie(sztuki: u32) -> Arc<Zamowienie> {
+        let plik = |nazwa: &str| Plik { sciezka: nazwa.into(), rozmiar: 5, zmieniony: SystemTime::UNIX_EPOCH };
+        let mut wybor = Wybor::default();
+        wybor.ustaw_sztuki(wybor::kopia(1, 2), 204, sztuki);
+        let czekaja = zlecenie().pozycje[..1].to_vec();
+        let zdjecia = Arc::new(vec![plik("E:\\a.jpg"), plik("E:\\DCIM\\b.jpg")]);
+        Arc::new(Zamowienie { nosnik: karta(7), formaty: vec![204], wybor, zdjecia, czekaja })
+    }
+
+    #[test]
+    fn po_awarii_wraca_ostatnia_zmiana() {
+        let folder = std::env::temp_dir().join(format!("fotokiosk-awaria-{}", std::process::id()));
+        _ = fs::remove_dir_all(&folder);
+        let kopie = crate::kopie::testowe(&folder);
+        let sztuki = || wczytaj(&folder, &karta(7)).map(|(z, _)| z.pozycje[0].pozycja.sztuki);
+        let zrob = |polecenie| wykonaj(&folder, Some(polecenie), &kopie);
+
+        // Zlecenie odłożone wcześniej czeka, dopóki klient pracuje nad nowym.
+        zapisz(&folder, &karta(7), &zlecenie()).unwrap();
+        zrob(Polecenie::Zapisz(zamowienie(1)));
+        zrob(Polecenie::Zapisz(zamowienie(8)));
+        assert_eq!(sztuki(), Some(3));
+        po_awarii(&folder);
+        let (wrocilo, _) = wczytaj(&folder, &karta(7)).unwrap();
+        // Są też zdjęcia, do których lista nie doszła przed awarią.
+        let [b, czeka] = &wrocilo.pozycje[..] else { panic!("{wrocilo:?}") };
+        assert_eq!((b.plik.0.as_str(), b.kopia, b.pozycja.sztuki), ("DCIM\\b.jpg", 2, 8));
+        assert_eq!(*czeka, zlecenie().pozycje[0]);
+
+        // Skończone i wysłane nie wraca, a odłożone zostaje.
+        zrob(Polecenie::Zapisz(zamowienie(2)));
+        zrob(Polecenie::Usun(karta(7)));
+        po_awarii(&folder);
+        assert_eq!(sztuki(), Some(8));
+        // Klient odznaczył wszystko.
+        zrob(Polecenie::Zapisz(zamowienie(2)));
+        let puste = Zamowienie { czekaja: vec![], wybor: Wybor::default(), ..Arc::into_inner(zamowienie(0)).unwrap() };
+        zrob(Polecenie::Zapisz(Arc::new(puste)));
+        po_awarii(&folder);
+        assert_eq!(sztuki(), Some(8));
+        // Przerwany zapis nie psuje tego, co już jest.
+        fs::write(folder.join(klucz(&karta(7)) + ".teraz"), "fotokiosk").unwrap();
+        po_awarii(&folder);
+        assert_eq!(sztuki(), Some(8));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn zapisuje_w_tle_i_pomija_nieaktualne() {
+        let folder = std::env::temp_dir().join(format!("fotokiosk-zapis-{}", std::process::id()));
+        _ = fs::remove_dir_all(&folder);
+        let zapis = Zapis::nowy(folder.clone(), crate::kopie::testowe(&folder));
+        (1..=50).for_each(|sztuki| zapis.zapisz(zamowienie(sztuki)));
+        let plik = folder.join(klucz(&karta(7)) + ".teraz");
+        let od = std::time::Instant::now();
+        while !fs::read_to_string(&plik).is_ok_and(|t| t.contains("\t50\t")) {
+            assert!(od.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        zapis.zapisz(zamowienie(3));
+        zapis.usun(karta(7));
+        while plik.exists() {
+            assert!(od.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

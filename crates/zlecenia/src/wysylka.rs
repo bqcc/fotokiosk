@@ -414,6 +414,26 @@ mod testy {
     }
 
     #[test]
+    fn po_wyjeciu_nosnika_wysyla_z_kopii() {
+        let (dane, nosnik) = kiosk("wysylka-kopie");
+        let w = Wysylka::otworz(&dane).unwrap().unwrap();
+        let pozycje = ["a.png", "b.png"].map(|n| png(&nosnik.join(n), 300));
+        let kopia = |p: &Pozycja, nazwa: &str| {
+            let kopia = dane.join(nazwa);
+            fs::copy(&p.plik, &kopia).unwrap();
+            nosniki::zapamietaj_kopie(&p.plik, kopia, p.rozmiar);
+        };
+        kopia(&pozycje[0], "pierwsza");
+        fs::rename(&nosnik, dane.join("wyjęty")).unwrap();
+        assert_eq!(w.wyslij(&pozycje, &AtomicBool::new(false), |_| {}), Err(Blad::Nosnik));
+        assert_eq!(w.wyslij(&pozycje[..1], &AtomicBool::new(false), |_| {}), Ok(656));
+        fs::rename(dane.join("wyjęty"), &nosnik).unwrap();
+        kopia(&pozycje[1], "druga");
+        fs::remove_dir_all(&nosnik).unwrap();
+        assert_eq!(w.wyslij(&pozycje, &AtomicBool::new(false), |_| {}), Ok(657));
+    }
+
+    #[test]
     fn klient_przerywa_w_trakcie() {
         let (dane, nosnik) = kiosk("wysylka-przerwana");
         let w = Wysylka::otworz(&dane).unwrap().unwrap();

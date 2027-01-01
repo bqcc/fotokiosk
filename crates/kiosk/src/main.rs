@@ -10,10 +10,13 @@ mod formaty;
 mod ikony;
 mod kafelki;
 mod klawiatura;
+mod kopie;
 mod motyw;
 mod odlozone;
 mod podglady;
 mod pomiar;
+#[cfg(feature = "proby")]
+mod pomiar_kopii;
 mod styl;
 
 use aplikacja::{Kiosk, Wiadomosc};
@@ -32,6 +35,8 @@ struct Ustawienia {
     rozmiar: Option<(f32, f32)>,
     foldery: Vec<PathBuf>,
     pomiar: Option<PathBuf>,
+    #[cfg(feature = "proby")]
+    pomiar_kopii: bool,
     /// Folder danych programu, wspólny dla wszystkich kont Windows.
     dane: PathBuf,
     /// Na ekranie większym niż w kiosku: okno wielkości ekranu kiosku zamiast całego ekranu.
@@ -71,6 +76,11 @@ fn ustawienia() -> Result<Ustawienia, String> {
             }
             Some("--folder") => u.foldery.push(wartosc()?),
             Some("--pomiar") => u.pomiar = Some(wartosc()?),
+            #[cfg(feature = "proby")]
+            Some("--pomiar-kopii") => {
+                u.pomiar = Some(wartosc()?);
+                u.pomiar_kopii = true;
+            }
             Some("--dane") => u.dane = wartosc()?,
             _ => return Err(format!("Nieznany argument: {}", a.to_string_lossy())),
         }
@@ -133,12 +143,24 @@ async fn uruchom(
 ) -> Result<(), String> {
     let (podglady, gotowe_podglady) = podglady::Podglady::nowe();
     let (nadaj, wiadomosci) = async_channel::unbounded();
+    #[cfg(feature = "proby")]
+    let scenariusz = u.pomiar.clone().filter(|_| u.pomiar_kopii).map(pomiar_kopii::Scenariusz::nowy);
     let pomiar = u.pomiar.map(pomiar::Pomiar::nowy);
+    #[cfg(feature = "proby")]
+    let pomiar = pomiar.map(|mut p| {
+        p.scenariusz = scenariusz;
+        p
+    });
     let odlozone = u.dane.join("odlozone");
-    let do_sprzatania = odlozone.clone();
+    odlozone::po_awarii(&odlozone);
+    let o_kopii: async_channel::Sender<Wiadomosc> = nadaj.clone();
+    let skopiowano = move || _ = o_kopii.send_blocking(Wiadomosc::Skopiowano);
+    let kopie = kopie::Kopie::nowe(u.dane.join("kopie"), odlozone.clone(), podglady.przepustka(), skopiowano);
+    let (do_sprzatania, zbedne_kopie) = (odlozone.clone(), kopie.clone());
     std::thread::spawn(move || {
         loop {
             odlozone::posprzataj(&do_sprzatania);
+            zbedne_kopie.posprzataj();
             std::thread::sleep(std::time::Duration::from_secs(600));
         }
     });
@@ -164,7 +186,7 @@ async fn uruchom(
     let otwieranie = cx.update(|cx| {
         cx.open_window(opcje, |window, cx| {
             window.set_window_title(if cfg!(feature = "proby") { "Fotokiosk próba" } else { "Fotokiosk" });
-            cx.new(|_| Kiosk::nowy(produkty, podglady, do_aplikacji, odlozone, wysylka, pomiar))
+            cx.new(|_| Kiosk::nowy(produkty, podglady, do_aplikacji, odlozone, kopie, wysylka, pomiar))
         })
     });
     let okno = otwieranie.await.map_err(|e| e.to_string())?;

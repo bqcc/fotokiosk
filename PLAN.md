@@ -243,7 +243,7 @@ Zestawy testowe: 5000 zdjęć po ok. 8 MB i 1000 zdjęć po ok. 30 MB, na zwykł
 
 Odpowiedź na punkt „do przeanalizowania” z `plan.txt`: **tak, kopiować w tle tylko wybrane zdjęcia, w oryginale.** Jedna funkcja rozwiązuje trzy sprawy: odłączony nośnik, poprawkę bez nośnika i przygotowanie druku. Zlecenie z 2005 zdjęciami po 10 MB to ok. 20 GB, a wolne jest ok. 300 GB.
 
-Stan zapisuję po każdej zmianie, poza wątkiem ekranu. „Możesz odłączyć nośnik” pojawia się dopiero, gdy wszystkie kopie są pełne i dały się odczytać.
+Działa od 1.01.2027. Stan zapisuje się po każdej zmianie, poza wątkiem ekranu. „Możesz odłączyć nośnik” pojawia się dopiero, gdy kopie wszystkich zamówionych zdjęć są pełne i naprawdę na dysku. Jak kopiować, żeby klient tego nie odczuł, rozstrzygnęły pomiary na sztucznie spowolnionych nośnikach: wyniki są w [STAN.md](STAN.md).
 
 ### Odłączony nośnik
 
@@ -251,7 +251,7 @@ Stan zapisuję po każdej zmianie, poza wątkiem ekranu. „Możesz odłączyć 
 2. Ten sam nośnik rozpoznaję po numerze seryjnym, a zdjęcia po ścieżce, rozmiarze i dacie. Wybór i kadry wracają, brakujące kopie się uzupełniają.
 3. Bez nośnika klient może kontynuować z zapisanymi zdjęciami.
 
-Po awarii albo powrocie klienta **nośnik jest kluczem**: niedokończony wybór pokazuję tylko po podłączeniu tego samego nośnika. Kolejna osoba niczego nie zobaczy. Odzyskiwanie po awarii dojdzie w etapie 6.
+Po awarii albo powrocie klienta **nośnik jest kluczem**: niedokończony wybór pokazuję tylko po podłączeniu tego samego nośnika. Kolejna osoba niczego nie zobaczy. Po braku prądu działa to tak samo jak przy odłożonym zleceniu: program pyta, czy do niego wrócić.
 
 ### Inny nośnik w trakcie zlecenia
 
@@ -318,7 +318,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** (zrobione 1.01.2027) | Ekran „Sprawdź zdjęcia”. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
 | **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki, pełny kadr z białymi paskami, obrót podziałką, odbicia i cięcie bez proporcji (1.01.2027). Zostało: ostrzeżenie o małej rozdzielczości | Kilka osób spoza zakładu kadruje bez pomocy |
-| **6. Odporność** (następny) | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
+| **6. Odporność** (w toku) | Zrobione 1.01.2027: kopie w tle, zapis po każdej zmianie, odłączenie nośnika, powrót po braku prądu. Zostało: poprawka wysłanego zlecenia do 24 h. Potwierdzenie na EPSON odłożone | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
 | **7. Telefony i formaty** (napisane 1.01.2027, przed etapem 6) | Zrobione: odczyt telefonów i aparatów przez kabel, wszystkie formaty plików, podział zdjęć z Androida na grupy. Zostało: próba z iPhone'em i grupy na kilku prawdziwych telefonach | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
 | **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
 | **9. Wdrożenie** | Próba bez druku, jedna odbitka, przejście na stałe według dokumentu 10 z paczki | Każdy druk za osobną zgodą. SPC zostaje zainstalowany jako droga powrotu |
@@ -347,7 +347,9 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 |---|---|
 | Klient zaznaczył zdjęcie i nie ruszył ramki | Wysyłamy **całe** zdjęcie, laborant kadruje jak dziś |
 | Numery zleceń | Bez zmian: 001–999, potem od 001 |
-| Potwierdzenie na drukarce EPSON | Tak, w późniejszym etapie |
+| Potwierdzenie na drukarce EPSON | Tak, w późniejszym etapie. Na razie pominięte (1.01.2027) |
+| Kopiowanie wybranych zdjęć | W tle, od razu po wybraniu. Najważniejsza jest szybkość: klient nie może odczuć kopiowania, także przy wielu zdjęciach naraz i podczas ładowania listy (1.01.2027) |
+| Kopie zdjęć na dysku kiosku | Bez szyfrowania, zostają takie, jakie są na nośniku (1.01.2027) |
 | Odbitki z białą ramką (kanały 209–216) | Tak, oferujemy |
 | Ceny 1,99 dla 15x21 z ramką | Na razie bez zmian, ustalimy później |
 | Kończenie zlecenia po czasie bez dotyku | **Nie dodajemy.** Zlecenie kończy tylko człowiek |

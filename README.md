@@ -58,10 +58,22 @@ Do każdego można dodać `--dane <folder>`. Serwer nie ma domyślnego portu ani
 | `crates/zlecenia` | konto, licznik, `order.xml`, foldery zleceń |
 | `crates/maszyna` | rozmowa z maszyną. W `testy` są nagrane bajty, z którymi porównują testy |
 | `crates/kiosk-serwer` | program wydający zlecenia, archiwum na 14 dni, dziennik |
-| `crates/kiosk` | ekrany (GPUI), dotyk, pamięć podglądów, zlecenia odłożone na 24 godziny (`C:\ProgramData\Fotokiosk\odlozone`) |
+| `crates/kiosk` | ekrany (GPUI), dotyk, pamięć podglądów, zlecenia odłożone na 24 godziny (`C:\ProgramData\Fotokiosk\odlozone`), kopie wybranych zdjęć (`C:\ProgramData\Fotokiosk\kopie`) |
 | `konfiguracja` | produkty i wymiary. Program szuka tego folderu kolejno w `C:\ProgramData\Fotokiosk`, obok siebie i w bieżącym folderze |
 
-`crates/kiosk/examples/palec.rs` udaje palce i robi zrzuty okna, gdy nie ma ekranu dotykowego. Tryb cichy nie zabiera ekranu: program zbudowany z `--features proby` leży pod innymi oknami, a `palec` działa ze zmienną `FOTOKIOSK_CICHO=1`. Takiego programu nie kopiować na kiosk.
+`crates/kiosk/examples/palec.rs` udaje palce i robi zrzuty okna, gdy nie ma ekranu dotykowego. Tryb cichy nie zabiera ekranu: program zbudowany z `--features proby` leży pod innymi oknami, a `palec` działa ze zmienną `FOTOKIOSK_CICHO=1`. Gdy takich programów działa kilka, `FOTOKIOSK_PROCES` podaje numer procesu tego właściwego. Takiego programu nie kopiować na kiosk.
+
+## Próby z wolnym i wyjmowanym nośnikiem
+
+Działają tylko w programie zbudowanym z `--features proby`. Zawsze dodawać `--dane <folder próbny>`.
+
+| Zmienna albo argument | Działanie |
+|---|---|
+| `FOTOKIOSK_HAMULEC=<nazwa>` | spowalnia odczyt zdjęć: `wolny` (stary pendrive, 4 MB/s), `usb2` (20 MB/s), `usb3` (100 MB/s) albo `telefon` (28 MB/s, zdjęcia tylko w całości). Spowalnia też zapis, jak dysk HDD kiosku |
+| `FOTOKIOSK_UDAWANY=<folder>` | folder udaje pendrive. Zmiana jego nazwy to wyjęcie z gniazda, a przywrócenie nazwy to włożenie |
+| `--pomiar-kopii <plik>` | klient na niby przewija listę i wybiera zdjęcia przez minutę. Zapisuje, jak długo czekał na obraz i na kopie |
+| `FOTOKIOSK_WYBOR=<liczba>` | w tym pomiarze: tyle zdjęć klient wybiera naraz w drugiej sekundzie |
+| `FOTOKIOSK_BEZ_KOPII=1` | wyłącza kopiowanie, do porównania |
 
 ## Potrzebne do budowania
 

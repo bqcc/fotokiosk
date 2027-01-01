@@ -7,6 +7,7 @@
 //!
 //! Tryb cichy (zmienna FOTOKIOSK_CICHO=1, program zbudowany z `--features proby`): palce idą
 //! wiadomościami prosto do okna, które może leżeć pod innymi. Nic nie zabiera ekranu.
+//! Gdy takich programów działa kilka, `FOTOKIOSK_PROCES` wybiera jeden po numerze procesu.
 
 use std::{thread::sleep, time::{Duration, Instant}};
 use windows::{
@@ -170,9 +171,18 @@ fn main() {
         // Próba w trybie cichym ma inny tytuł, więc nie pomyli się z kioskiem, którego ktoś używa.
         let cicho = std::env::var_os("FOTOKIOSK_CICHO").is_some();
         let tytul = if cicho { w!("Fotokiosk próba") } else { w!("Fotokiosk") };
-        let okno = FindWindowExW(None, None, None, tytul).expect("Fotokiosk nie jest uruchomiony");
+        let proces = std::env::var("FOTOKIOSK_PROCES").ok().and_then(|p| p.parse::<u32>().ok());
+        let mut okna = Vec::new();
+        while let Ok(okno) = FindWindowExW(None, okna.last().copied(), None, tytul) {
+            okna.push(okno);
+        }
+        okna.retain(|&okno| {
+            let mut czyje = 0;
+            GetWindowThreadProcessId(okno, Some(&mut czyje));
+            proces.is_none_or(|p| p == czyje)
+        });
         // Drugie okno może należeć do kogoś, kto właśnie używa programu.
-        assert!(FindWindowExW(None, Some(okno), None, tytul).is_err(), "są dwa okna Fotokiosku");
+        let [okno] = okna[..] else { panic!("okien Fotokiosku ma być jedno, a jest {}", okna.len()) };
         let cicho = cicho.then(|| RegisterWindowMessageW(w!("Fotokiosk.ProbnyPalec")));
         let okno = Okno { okno, cicho };
         if cicho.is_none() {

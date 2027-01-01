@@ -7,3 +7,7 @@ publish.workspace = true
 [dependencies]
 windows.workspace = true
 windows-core = "0.62"
+
+[features]
+# Tylko do prób: wolny nośnik na niby i nośnik, który jest zwykłym folderem.
+proby = []

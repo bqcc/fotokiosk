@@ -20,6 +20,9 @@ use std::{
 
 /// Rozpakowane podglądy w pamięci. Powyżej limitu znikają najdawniej oglądane.
 const LIMIT_PAMIECI: usize = 250 << 20;
+/// Całe pliki przeczytane ostatnio z nośnika. Zdjęcie, które klient wybiera, zwykle przed chwilą
+/// było tu podglądane, więc kopia i powiększenie nie potrzebują nośnika.
+const LIMIT_PLIKOW: usize = 200 << 20;
 /// Mniejsze pliki czytamy od razu w całości, miniatura nic by nie przyspieszyła.
 const MALY_PLIK: u64 = 1_500_000;
 /// Z jednego PDF pokazujemy najwyżej tyle stron. Książka zasypałaby listę zdjęć.
@@ -79,6 +82,31 @@ struct Kolejka {
     mierzenie: u32,
     /// Ostatnio czytany PDF. Następne strony nie czekają już na nośnik.
     pdf: Option<(PathBuf, Arc<Vec<u8>>)>,
+    pliki: Pliki,
+}
+
+/// Ostatnio przeczytane pliki, najnowsze na końcu.
+#[derive(Default)]
+struct Pliki {
+    pliki: VecDeque<(PathBuf, Arc<Vec<u8>>)>,
+    bajty: usize,
+}
+
+impl Pliki {
+    fn daj(&self, plik: &Path) -> Option<Arc<Vec<u8>>> {
+        self.pliki.iter().find(|(p, _)| p == plik).map(|(_, dane)| dane.clone())
+    }
+
+    fn dodaj(&mut self, plik: &Path, dane: Arc<Vec<u8>>) {
+        if dane.len() > LIMIT_PLIKOW || self.daj(plik).is_some() {
+            return;
+        }
+        self.bajty += dane.len();
+        self.pliki.push_back((plik.into(), dane));
+        while self.bajty > LIMIT_PLIKOW {
+            self.bajty -= self.pliki.pop_front().map_or(0, |(_, dane)| dane.len());
+        }
+    }
 }
 
 impl Kolejka {
@@ -120,6 +148,42 @@ struct Wspolne {
 
 fn zablokuj<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Dla kopiowania zdjęć: co już jest w pamięci i kiedy nośnik nie jest potrzebny ekranowi.
+#[derive(Clone)]
+pub struct Przepustka(Arc<Wspolne>);
+
+impl Przepustka {
+    #[cfg(test)]
+    pub fn dodaj(&self, plik: &Path, dane: Vec<u8>) {
+        zablokuj(&self.0.kolejka).pliki.dodaj(plik, Arc::new(dane));
+    }
+
+    /// Przeczytany niedawno plik, o który pyta `potrzebny`. Ten dostaje też jego rozmiar.
+    pub fn z_pamieci(&self, potrzebny: impl Fn(&Path, u64) -> bool) -> Option<(PathBuf, Arc<Vec<u8>>)> {
+        // Kopia listy jest tania, a blokada nie może czekać na `potrzebny`.
+        let pliki: Vec<_> = zablokuj(&self.0.kolejka).pliki.pliki.iter().cloned().collect();
+        pliki.into_iter().find(|(plik, dane)| potrzebny(plik, dane.len() as u64))
+    }
+
+    /// Czeka, aż ekran przestanie czytać nośnik, i zajmuje go. `None`: nie doczekało się.
+    ///
+    /// Pendrive, karta i dysk czekają też, aż załaduje się cała lista. Kopiowanie w tym czasie
+    /// opóźniało podglądy, a kopii prawie nie przybywało. Telefonowi to nie przeszkadza.
+    pub fn wolny_nosnik(&self, najdluzej: Duration, telefon: bool) -> Option<MutexGuard<'_, ()>> {
+        let koniec = Instant::now() + najdluzej;
+        let mut kolejka = zablokuj(&self.0.kolejka);
+        loop {
+            let laduje = kolejka.mierzenie != 0 && (!telefon || !kolejka.ksztalty.is_empty());
+            if !laduje && kolejka.zadania.is_empty() && kolejka.w_toku.is_empty() {
+                drop(kolejka);
+                return Some(zablokuj(&self.0.odczyt));
+            }
+            let zostalo = koniec.checked_duration_since(Instant::now())?.min(Duration::from_millis(5));
+            kolejka = self.0.nowe.wait_timeout(kolejka, zostalo).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
 }
 
 /// Co klient teraz ogląda: numery zdjęć i dłuższy bok każdego z nich w pikselach ekranu.
@@ -181,6 +245,10 @@ impl Podglady {
             mierzenie: 0,
         };
         (puste, odbierz)
+    }
+
+    pub fn przepustka(&self) -> Przepustka {
+        Przepustka(self.wspolne.clone())
     }
 
     /// Nowy nośnik: stare podglądy i zadania przestają obowiązywać.
@@ -548,7 +616,7 @@ fn dokladny(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Podglad, Blad>> {
             if !kolejka.potrzebne.contains(&(z.sesja, z.id)) {
                 return None;
             }
-            kolejka.pdf(plik)
+            kolejka.pdf(plik).or_else(|| kolejka.pliki.daj(plik))
         };
         if obraz::wystarczy_kawalek(plik) {
             match nosniki::otworz(plik).map_err(Blad::from).and_then(|p| obraz::z_kawalka(p, z.bok)) {
@@ -564,8 +632,11 @@ fn dokladny(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Podglad, Blad>> {
                     let dane = Arc::new(dane);
                     let mut kolejka = zablokuj(&wspolne.kolejka);
                     // Po zmianie nośnika nie może tu zostać nic po poprzednim kliencie.
-                    if pdf && kolejka.w_toku.contains(&(z.sesja, z.id, z.poziom)) {
-                        kolejka.pdf = Some((plik.into(), dane.clone()));
+                    if kolejka.w_toku.contains(&(z.sesja, z.id, z.poziom)) {
+                        if pdf {
+                            kolejka.pdf = Some((plik.into(), dane.clone()));
+                        }
+                        kolejka.pliki.dodaj(plik, dane.clone());
                     }
                     dane
                 }
@@ -682,5 +753,35 @@ mod testy {
         // Nikt już nie mierzy, więc nie ma na co czekać.
         k.mierzenie = 0;
         assert_eq!(k.nastepne().map(|z| z.id), Some(1));
+    }
+
+    /// Tej kolejności pilnują pomiary ze `STAN.md`: najpierw ekran, potem lista, na końcu kopie.
+    #[test]
+    fn kopiowanie_czeka_na_ekran_a_na_liste_tylko_z_pendrive() {
+        let przepustka = Przepustka(Arc::default());
+        let wolny = |telefon| przepustka.wolny_nosnik(Duration::ZERO, telefon).is_some();
+        let kolejka = || zablokuj(&przepustka.0.kolejka);
+        assert!(wolny(false) && wolny(true));
+        // Lista się ładuje, a klient ma już wszystko, na co patrzy.
+        kolejka().mierzenie = 1;
+        assert!(!wolny(false) && wolny(true));
+        // Ekran czeka na kształty zdjęć albo na podgląd.
+        kolejka().ksztalty = [7].into();
+        assert!(!wolny(true));
+        (kolejka().mierzenie, kolejka().ksztalty) = (0, Default::default());
+        kolejka().w_toku.insert((1, 7, Poziom::Dokladny));
+        assert!(!wolny(false) && !wolny(true));
+    }
+
+    #[test]
+    fn pliki_w_pamieci_maja_limit_i_znikaja_najstarsze() {
+        let mut pliki = Pliki::default();
+        let duzy = || Arc::new(vec![0; LIMIT_PLIKOW / 2]);
+        ["a", "b", "b", "c"].into_iter().for_each(|p| pliki.dodaj(Path::new(p), duzy()));
+        assert!(pliki.daj(Path::new("a")).is_none() && pliki.daj(Path::new("b")).is_some());
+        assert_eq!((pliki.pliki.len(), pliki.bajty), (2, 2 * (LIMIT_PLIKOW / 2)));
+        // Plik większy niż cała pamięć nie wypycha reszty.
+        pliki.dodaj(Path::new("d"), Arc::new(vec![0; LIMIT_PLIKOW + 1]));
+        assert_eq!(pliki.pliki.len(), 2);
     }
 }

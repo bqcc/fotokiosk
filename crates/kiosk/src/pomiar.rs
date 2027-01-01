@@ -59,6 +59,9 @@ pub struct Pomiar {
     poczatek_klatki: f64,
     krok: Krok,
     raport: String,
+    /// Inny pomiar: klient na niby i kopiowanie zdjęć.
+    #[cfg(feature = "proby")]
+    pub scenariusz: Option<crate::pomiar_kopii::Scenariusz>,
 }
 
 fn rozklad(ms: &mut [f64]) -> String {
@@ -75,7 +78,15 @@ fn rozklad(ms: &mut [f64]) -> String {
 
 impl Pomiar {
     pub fn nowy(plik: PathBuf) -> Self {
-        Self { plik, start: 0.0, poczatek_klatki: 0.0, krok: Krok::Czeka, raport: String::new() }
+        Self {
+            plik,
+            start: 0.0,
+            poczatek_klatki: 0.0,
+            krok: Krok::Czeka,
+            raport: String::new(),
+            #[cfg(feature = "proby")]
+            scenariusz: None,
+        }
     }
 
     pub fn zacznij(&mut self) {
@@ -119,9 +130,21 @@ impl Pomiar {
         }
     }
 
+    /// Zwykły pomiar zamawia tysiące zdjęć na niby. Ich kopie zajęłyby kilkanaście gigabajtów.
+    pub fn z_kopiami(&self) -> bool {
+        #[cfg(feature = "proby")]
+        return self.scenariusz.is_some();
+        #[cfg(not(feature = "proby"))]
+        false
+    }
+
     pub fn klatka(&mut self, k: &mut Kiosk, czas: f64, cx: &mut Context<Kiosk>) {
         if !matches!(k.ekran, Ekran::Zdjecia | Ekran::Sprawdzanie) {
             return;
+        }
+        #[cfg(feature = "proby")]
+        if let Some(s) = &mut self.scenariusz {
+            return s.klatka(k, czas, cx);
         }
         let widoczne = k.siatka.widoczne(k.przewiniecie, k.wysokosc_listy());
         let na_ekranie = &k.kolejnosc[widoczne];
