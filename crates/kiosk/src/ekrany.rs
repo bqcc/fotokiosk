@@ -6,9 +6,11 @@ use crate::{
     aplikacja::{BRZEG_SUWAKA, Ekran, Kiosk, Okno, Przegladanie, SUWAK, UCHWYT_SUWAKA},
     czesci::*,
     dotyk::Faza,
+    filtr::znak_grupy,
     ikony::{self, ikona},
     kafelki::Podpis,
     motyw::*,
+    podglady::NAJWIECEJ_STRON,
     styl::{self, Stan},
 };
 use gpui::{
@@ -25,7 +27,7 @@ use rdzen::{
     siatka::WIELKOSCI,
     wybor::{Suma, ZdjecieId, numer_kopii, odmien, plik},
 };
-use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashSet, path::PathBuf, rc::Rc, time::Duration};
 
 pub fn zdjec(ile: usize) -> String {
     odmien(ile as u64, "zdjęcie", "zdjęcia", "zdjęć")
@@ -33,6 +35,10 @@ pub fn zdjec(ile: usize) -> String {
 
 pub fn sztuk(ile: u32) -> String {
     odmien(ile.into(), "sztuka", "sztuki", "sztuk")
+}
+
+fn wlaczony(tak: bool) -> Wyglad {
+    if tak { Wyglad::Glowny } else { Wyglad::Zwykly }
 }
 
 impl Render for Kiosk {
@@ -185,19 +191,38 @@ impl Kiosk {
     }
 
     pub fn przycisk_sortowania(&self, cx: &mut Context<Self>) -> Przycisk {
-        Przycisk::nowy("sortuj", "Sortuj", Wyglad::Zwykly).ikona_przed(ikony::SORTUJ).wysokosc(64.0).klik(cx.listener(
-            |k, _, _, cx| {
+        Przycisk::nowy("sortuj", "Sortuj", Wyglad::Zwykly)
+            .ikona_przed(ikony::SORTUJ)
+            .wysokosc(64.0)
+            .szerokosc(160.0)
+            .klik(cx.listener(|k, _, _, cx| {
                 k.okno = Some(Okno::Kolejnosc);
                 cx.notify();
-            },
-        ))
+            }))
     }
 
+    /// Z włączonym filtrem wyróżniony, żeby klient nie myślał, że część zdjęć zniknęła.
     pub fn przycisk_filtru(&self, cx: &mut Context<Self>) -> Przycisk {
-        Przycisk::nowy("filtruj", "Filtruj", Wyglad::Zwykly)
+        Przycisk::nowy("filtruj", "Filtruj", wlaczony(self.filtr.ma_zakres()))
             .ikona_przed(ikony::FILTR)
             .wysokosc(64.0)
+            .szerokosc(160.0)
+            .pismo(TRESC)
             .klik(cx.listener(|k, _, _, cx| k.otworz_filtr(cx)))
+    }
+
+    /// Grupa zdjęć z telefonu. Sam znak: po wyborze zmienia się na znak grupy.
+    pub fn przycisk_grup(&self, cx: &mut Context<Self>) -> Option<Przycisk> {
+        (self.zrodlo.is_some() || !self.grupy_zdjec().is_empty()).then(|| {
+            Przycisk::nowy("grupy", "", wlaczony(self.zrodlo.is_some()))
+                .ikona_przed(znak_grupy(self.zrodlo))
+                .wysokosc(64.0)
+                .szerokosc(68.0)
+                .klik(cx.listener(|k, _, _, cx| {
+                    k.okno = Some(Okno::Zrodlo);
+                    cx.notify();
+                }))
+        })
     }
 
     /// Wejście do trybu zaznaczania i wyjście z niego, zawsze w tym samym miejscu.
@@ -209,7 +234,7 @@ impl Kiosk {
         Przycisk::nowy("zaznacz", napis, wyglad)
             .ikona_przed(znak)
             .wysokosc(64.0)
-            .szerokosc(190.0)
+            .szerokosc(176.0)
             .klik(cx.listener(|k, _, _, cx| k.przelacz_zaznaczanie(cx)))
     }
 
@@ -219,7 +244,7 @@ impl Kiosk {
             Przycisk::nowy(id, "", Wyglad::Zwykly)
                 .ikona_przed(znak)
                 .wysokosc(wysokosc)
-                .szerokosc(76.0)
+                .szerokosc(68.0)
                 .wylaczony(!WIELKOSCI.contains(&nowe))
                 .klik(cx.listener(move |k, _, _, cx| {
                     k.ustaw_wielkosc(nowe, None);
@@ -318,7 +343,7 @@ impl Kiosk {
             && let Some(gotowe) = self.ladowanie()
         {
             format!("ładuję: {gotowe} z {wszystkie}")
-        } else if self.ekran == Ekran::Zdjecia && self.filtr.ma_zakres() {
+        } else if self.ekran == Ekran::Zdjecia && (self.filtr.ma_zakres() || self.zrodlo.is_some()) {
             format!("{} z {wszystkie} {}", self.ile_po_filtrze(), if wszystkie == 1 { "zdjęcia" } else { "zdjęć" })
         } else {
             zdjec(wszystkie)
@@ -414,11 +439,7 @@ impl Kiosk {
         if self.brakuje() > 0 {
             return Some(format!("Na nośniku nie ma już części zdjęć z odłożonego zlecenia: {}", self.brakuje()));
         }
-        let ile: usize = self.pominiete.nieobslugiwane.values().sum();
-        (ile > 0).then(|| {
-            let rodzaje: Vec<_> = self.pominiete.nieobslugiwane.keys().map(|r| r.to_uppercase()).collect();
-            format!("Tych plików program jeszcze nie pokazuje: {ile} ({})", rodzaje.join(", "))
-        })
+        self.ucieto_pdf.then(|| format!("Z pliku PDF widać najwyżej {NAJWIECEJ_STRON} pierwszych stron"))
     }
 
     /// To, wg czego ułożone są zdjęcia, i nazwa pliku.
@@ -436,7 +457,7 @@ impl Kiosk {
     }
 
     fn nazwa_pliku(&self, id: ZdjecieId) -> String {
-        self.zdjecia[plik(id)].sciezka.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        nosniki::nazwa(&self.zdjecia[plik(id)].sciezka)
     }
 
     /// Dokąd dojechał suwak: pełna data, nazwa albo rozmiar pliku.
@@ -598,6 +619,7 @@ impl Kiosk {
         let karta = match okno {
             Okno::Opcje | Okno::OpcjeEdycji => return self.menu_opcji(okno, cx).into_any_element(),
             Okno::Filtr => self.okno_filtru(cx),
+            Okno::Zrodlo => self.okno_grup(cx),
             Okno::Kolejnosc => self.okno_kolejnosci(cx),
             Okno::Sztuki => self.okno_sztuk(cx),
             Okno::Edycja => self.okno_edycji(cx),
@@ -878,6 +900,7 @@ impl Kiosk {
                 dalej: Some(("Zapisz zmiany", Wyglad::Glowny)),
             },
             Okno::Filtr
+            | Okno::Zrodlo
             | Okno::Kolejnosc
             | Okno::Sztuki
             | Okno::Opcje
@@ -893,7 +916,10 @@ impl Kiosk {
         let zle = self.zle_zdjecia();
         let (tytul, tresc, dalej) = if !zle.is_empty() {
             let mut tresc = vec![zostaje.into(), "Uszkodzone pliki:".into()];
-            let nazwa = |p: &std::path::PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let nazwa = |p: &PathBuf| match nosniki::plik_i_strona(p) {
+                (plik, 0) => plik.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                _ => nosniki::nazwa(p),
+            };
             tresc.extend(zle.iter().take(NAJWIECEJ_NAZW).map(nazwa));
             if zle.len() > NAJWIECEJ_NAZW {
                 tresc.push(format!("i jeszcze {}", zdjec(zle.len() - NAJWIECEJ_NAZW)));
@@ -925,7 +951,7 @@ impl Kiosk {
                 .gap(px(24.0))
                 .py(px(14.0))
                 .child(div().flex_1().min_w_0().truncate().child(nazwa))
-                .child(div().flex_none().w(px(150.0)).text_right().child(sztuk(sztuki)))
+                .child(div().flex_none().w(px(200.0)).text_right().child(sztuk(sztuki)))
                 .child(div().flex_none().w(px(180.0)).text_right().child(cena))
         };
         let pozycje = produkty

@@ -35,7 +35,10 @@ pub enum Cel {
     Kafelek(usize),
     /// „Drukuj wszystkie” przy nazwie grupy zdjęć.
     DrukujWszystkie(usize),
-    Suwak,
+    /// Uchwyt suwaka. Palec trafił tyle pikseli poniżej jego góry.
+    Suwak(f32),
+    /// Suwak obok uchwytu. Dotknięcie nic nie robi, więc lista nie skacze przez przypadek.
+    ObokUchwytu,
     /// Podziałka do obracania zdjęcia.
     Podzialka,
 }
@@ -51,7 +54,7 @@ pub enum Skutek {
     PoczatekZakresu(usize),
     /// Ruch ramki w pikselach od poprzedniego zdarzenia.
     Ramka { nr: usize, uchwyt: Uchwyt, dx: f32, dy: f32 },
-    /// Palec na suwaku, wysokość w pikselach okna.
+    /// Uchwyt suwaka przesunięty palcem: gdzie ma być jego góra, w pikselach od góry listy.
     Suwak(f32),
     /// Szczypanie: ile razy zmieniła się odległość palców od poprzedniego zdarzenia
     /// i punkt w połowie drogi między nimi.
@@ -69,7 +72,7 @@ enum Stan {
     Nacisk { palec: Palec, cel: Cel, x: f32, y: f32, ost: (f32, f32), od: f64 },
     Przewijanie { palec: Palec, y: f32, probki: VecDeque<(f64, f32)> },
     Ramka { palec: Palec, nr: usize, uchwyt: Uchwyt, x: f32, y: f32 },
-    Suwak { palec: Palec },
+    Suwak { palec: Palec, chwyt: f32 },
     Podzialka { palec: Palec, x: f32 },
     Szczypanie { a: (Palec, f32, f32), b: (Palec, f32, f32) },
     /// Gest skończony, ale palec jeszcze leży na ekranie.
@@ -90,31 +93,28 @@ pub struct Gesty {
 
 impl Gesty {
     /// Palec dotknął ekranu. `pierwszy`: żaden inny palec go teraz nie dotyka.
-    pub fn nacisk(&mut self, palec: Palec, x: f32, y: f32, czas: f64, cel: Cel, pierwszy: bool) -> Vec<Skutek> {
+    pub fn nacisk(&mut self, palec: Palec, x: f32, y: f32, czas: f64, cel: Cel, pierwszy: bool) {
         if pierwszy {
             // Gdyby system zgubił puszczenie poprzedniego palca, zaczynamy od nowa.
             self.stan = Stan::Wolny;
         }
         let jechala = self.rozped.take().is_some();
-        match self.stan {
-            Stan::Wolny if cel == Cel::Suwak => {
-                self.stan = Stan::Suwak { palec };
-                return vec![Skutek::Suwak(y)];
-            }
+        match (&self.stan, cel) {
+            (Stan::Wolny, Cel::Suwak(chwyt)) => self.stan = Stan::Suwak { palec, chwyt },
+            (Stan::Wolny, Cel::ObokUchwytu) => self.stan = Stan::CzekaNaPuszczenie { palec },
             // Dotyk jadącej listy tylko ją łapie. Nie może stać się stuknięciem ani ruchem ramki.
-            Stan::Wolny if jechala => {
+            (Stan::Wolny, _) if jechala => {
                 self.stan = Stan::Przewijanie { palec, y, probki: [(czas, y)].into() };
             }
-            Stan::Wolny => {
+            (Stan::Wolny, _) => {
                 self.stan = Stan::Nacisk { palec, cel, x, y, ost: (x, y), od: czas };
             }
-            Stan::Nacisk { palec: a, ost, .. } if a != palec => {
+            (&Stan::Nacisk { palec: a, ost, .. }, _) if a != palec => {
                 self.stan = Stan::Szczypanie { a: (a, ost.0, ost.1), b: (palec, x, y) };
             }
             // Drugi palec w trakcie przewijania lub kadrowania nic nie znaczy.
             _ => {}
         }
-        Vec::new()
     }
 
     pub fn ruch(&mut self, p: Palec, x: f32, y: f32, czas: f64) -> Vec<Skutek> {
@@ -161,7 +161,7 @@ impl Gesty {
                     (*px, *py) = (x, y);
                 }
             }
-            Stan::Suwak { palec } if *palec == p => skutki.push(Skutek::Suwak(y)),
+            Stan::Suwak { palec, chwyt } if *palec == p => skutki.push(Skutek::Suwak(y - *chwyt)),
             Stan::Podzialka { palec, x: poprzednio } if *palec == p => {
                 if x != *poprzednio {
                     skutki.push(Skutek::Podzialka(x - *poprzednio));
@@ -223,7 +223,7 @@ impl Gesty {
     fn zapomnij(&mut self, p: Palec) {
         match self.stan {
             Stan::Ramka { palec, .. }
-            | Stan::Suwak { palec }
+            | Stan::Suwak { palec, .. }
             | Stan::Podzialka { palec, .. }
             | Stan::CzekaNaPuszczenie { palec }
                 if palec == p =>
@@ -284,6 +284,11 @@ impl Gesty {
     /// Lista jedzie, pod palcem albo rozpędem.
     pub fn przewija(&self) -> bool {
         self.rozped.is_some() || matches!(self.stan, Stan::Przewijanie { .. } | Stan::Suwak { .. })
+    }
+
+    /// Palec jest na liście albo lista jeszcze jedzie.
+    pub fn zajete(&self) -> bool {
+        self.rozped.is_some() || !matches!(self.stan, Stan::Wolny)
     }
 
     /// Palec trzyma zdjęcie albo jego ramkę, więc nic nie może się pod nim przesunąć.
@@ -404,7 +409,7 @@ mod testy {
         let t = machniecie(&mut g, Cel::Tlo);
         assert!(przewiniecie(&g.tik(t + 0.1)) > 100.0);
         // Dotknięcie zatrzymuje listę, a ruch tym samym palcem dalej przewija.
-        assert!(g.nacisk(2, 100.0, 300.0, t + 0.2, AKTYWNE, true).is_empty());
+        g.nacisk(2, 100.0, 300.0, t + 0.2, AKTYWNE, true);
         assert!(g.tik(t + 0.9).is_empty());
         let s = g.ruch(2, 100.0, 340.0, t + 1.0);
         assert_eq!(s, [Skutek::Przewin(-40.0)]);
@@ -428,7 +433,7 @@ mod testy {
         let mut g = Gesty::default();
         g.nacisk(1, 100.0, 500.0, 0.0, Cel::Tlo, true);
         g.ruch(1, 100.0, 450.0, 0.01);
-        assert!(g.nacisk(2, 700.0, 300.0, 0.02, AKTYWNE, false).is_empty());
+        g.nacisk(2, 700.0, 300.0, 0.02, AKTYWNE, false);
         assert!(g.ruch(2, 700.0, 380.0, 0.03).is_empty());
         assert!(g.puszczenie(2, 700.0, 380.0, 0.04).is_empty());
         assert_eq!(g.ruch(1, 100.0, 440.0, 0.05), [Skutek::Przewin(10.0)]);
@@ -519,12 +524,19 @@ mod testy {
     }
 
     #[test]
-    fn suwak_dziala_takze_w_trakcie_rozpedu() {
+    fn suwak_rusza_tylko_uchwyt_i_tylko_przesuniety() {
         let mut g = Gesty::default();
         let t = machniecie(&mut g, Cel::Tlo);
-        assert_eq!(g.nacisk(2, 1900.0, 300.0, t + 0.1, Cel::Suwak, true), [Skutek::Suwak(300.0)]);
-        assert_eq!(g.ruch(2, 1900.0, 320.0, t + 0.2), [Skutek::Suwak(320.0)]);
+        // Złapany w trakcie rozpędu, 30 pikseli poniżej swojej góry. Samo dotknięcie nic nie rusza.
+        g.nacisk(2, 1900.0, 300.0, t + 0.1, Cel::Suwak(30.0), true);
+        assert!(g.przewija() && g.tik(t + 0.15).is_empty());
+        assert_eq!(g.ruch(2, 1900.0, 320.0, t + 0.2), [Skutek::Suwak(290.0)]);
         assert!(!g.puszczenie(2, 1900.0, 320.0, t + 0.3).iter().any(|s| matches!(s, Skutek::Stukniecie(_))));
         assert!(!g.trwa());
+
+        // Obok uchwytu nie działa ani stuknięcie, ani przeciągnięcie.
+        g.nacisk(3, 1900.0, 900.0, t + 1.0, Cel::ObokUchwytu, true);
+        assert!(g.ruch(3, 1900.0, 500.0, t + 1.1).is_empty() && !g.przewija());
+        assert!(g.puszczenie(3, 1900.0, 500.0, t + 1.2).is_empty() && !g.zajete());
     }
 }

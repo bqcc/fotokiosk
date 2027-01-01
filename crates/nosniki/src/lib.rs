@@ -2,13 +2,13 @@
 //! Wyłącznie odczyt. Program nigdy nie zapisuje niczego na nośniku klienta.
 //!
 //! Pliki z nośnika otwierać tylko przez [`otworz`], [`wczytaj`] i [`wczytaj_do_druku`], bo
-//! zdjęć z telefonu nie ma na żadnym dysku.
+//! zdjęć z telefonu nie ma na żadnym dysku, a strony PDF mają ścieżki ze znakiem [`STRONA`].
 
 mod telefon;
 mod wpd;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
     os::windows::{
@@ -307,45 +307,97 @@ pub fn dzien(czas: SystemTime) -> Option<(u16, u16, u16)> {
 /// Czego nie pokazujemy klientowi i dlaczego.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pominiete {
-    /// Zdjęcia w formatach, których program jeszcze nie czyta: rozszerzenie i liczba.
-    pub nieobslugiwane: BTreeMap<String, usize>,
     /// Foldery, których nie dało się otworzyć.
     pub foldery: usize,
 }
 
-const OBSLUGIWANE: [&str; 9] = ["jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "webp"];
-const ZDJECIA_NA_POZNIEJ: [&str; 15] = [
-    "heic", "heif", "avif", "pdf", "gif", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
-    "jp2", "jxl",
+const ZDJECIA: [&str; 23] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "bmp", "dib", "gif", "tif", "tiff", "webp", "heic", "heif", "hif", "avif", "jp2",
+    "j2k", "jpf", "jpx", "j2c", "jpc", "jxl", "pdf",
+];
+/// Surowe pliki z aparatów. Obok leży często JPG z tego samego ujęcia.
+const SUROWE: [&str; 24] = [
+    "3fr", "arw", "cr2", "cr3", "crw", "dng", "erf", "fff", "gpr", "iiq", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf",
+    "pef", "raf", "raw", "rw2", "rwl", "srw", "x3f",
 ];
 const PORCJA: usize = 500;
 /// Większych nie czytamy: zabrakłoby pamięci, a zdjęcia tak duże nie bywają.
 const NAJWIEKSZY_PLIK: u64 = 512 << 20;
 
-/// Co zrobić z plikiem o tej nazwie.
-enum Przyjecie {
-    Zdjecie,
-    /// Zdjęcie w formacie, którego program jeszcze nie czyta.
-    NaPozniej(String),
-    Nic,
+/// Zdjęcia z jednego folderu. Z pary RAW i JPG zostaje sam JPG: to jedno ujęcie, a klient nie
+/// powinien zamówić go dwa razy.
+#[derive(Default)]
+struct Folder {
+    surowe: Vec<(String, Plik)>,
+    /// Nazwy pozostałych zdjęć, bez rozszerzenia.
+    nazwy: HashSet<String>,
 }
 
-/// `rozmiar`: `None`, gdy nośnik go nie podał.
-fn przyjecie(nazwa: &str, rozmiar: Option<u64>) -> Przyjecie {
-    // Nazwa od kropki: pliki pomocnicze macOS i kosze Androida.
-    let Some((_, rozszerzenie)) = nazwa.rsplit_once('.').filter(|_| !nazwa.starts_with('.') && rozmiar != Some(0))
-    else {
-        return Przyjecie::Nic;
-    };
-    let rozszerzenie = rozszerzenie.to_ascii_lowercase();
-    if OBSLUGIWANE.contains(&rozszerzenie.as_str()) {
-        Przyjecie::Zdjecie
-    } else if ZDJECIA_NA_POZNIEJ.contains(&rozszerzenie.as_str()) {
-        Przyjecie::NaPozniej(rozszerzenie)
-    } else {
-        Przyjecie::Nic
+impl Folder {
+    /// Oddaje plik, gdy od razu wiadomo, że to zdjęcie. `rozmiar`: `None`, gdy nośnik go nie
+    /// podał.
+    fn przyjmij(&mut self, nazwa: &str, rozmiar: Option<u64>, plik: impl FnOnce() -> Plik) -> Option<Plik> {
+        // Nazwa od kropki: pliki pomocnicze macOS i kosze Androida.
+        let (nazwa, rozszerzenie) =
+            nazwa.rsplit_once('.').filter(|_| !nazwa.starts_with('.') && rozmiar != Some(0))?;
+        let na_liscie = |lista: &[&str]| lista.iter().any(|r| r.eq_ignore_ascii_case(rozszerzenie));
+        if na_liscie(&ZDJECIA) {
+            self.nazwy.insert(nazwa.to_lowercase());
+            return Some(plik());
+        }
+        if na_liscie(&SUROWE) {
+            self.surowe.push((nazwa.to_lowercase(), plik()));
+        }
+        None
+    }
+
+    /// Koniec folderu: pliki RAW, które nie mają obok gotowego zdjęcia.
+    fn koniec(self) -> impl Iterator<Item = Plik> {
+        self.surowe.into_iter().filter(move |(nazwa, _)| !self.nazwy.contains(nazwa)).map(|(_, plik)| plik)
     }
 }
+
+// ---- strony PDF
+
+/// Oddziela plik PDF od numeru strony: `E:\oferta.pdf|003`. Windows nie pozwala na ten znak w
+/// nazwach plików, a z nazw w telefonie go usuwamy. Pierwsza strona ma ścieżkę samego pliku.
+pub const STRONA: char = '|';
+
+/// Ścieżka kolejnej strony, licząc od zera. Zera w numerze układają strony po kolei.
+pub fn strona_pdf(plik: &Path, nr: usize) -> PathBuf {
+    let mut sciezka = plik.as_os_str().to_owned();
+    if nr > 0 {
+        sciezka.push(format!("{STRONA}{:03}", nr + 1));
+    }
+    sciezka.into()
+}
+
+/// Prawdziwy plik i numer strony, licząc od zera.
+pub fn plik_i_strona(sciezka: &Path) -> (&Path, usize) {
+    let numer = |s: &str| {
+        let (plik, nr) = s.rsplit_once(STRONA)?;
+        Some((plik.len(), nr.parse::<usize>().ok()?.checked_sub(1)?))
+    };
+    // Nazwa może mieć znaki spoza Unicode, ale znak strony jest wtedy i tak na samym końcu.
+    match sciezka.to_str().and_then(|s| numer(s).map(|(ile, nr)| (Path::new(&s[..ile]), nr))) {
+        Some(wynik) => wynik,
+        None => (sciezka, 0),
+    }
+}
+
+pub fn to_pdf(sciezka: &Path) -> bool {
+    plik_i_strona(sciezka).0.extension().is_some_and(|r| r.eq_ignore_ascii_case("pdf"))
+}
+
+/// Nazwa bez rozszerzenia, taka, jaką widzą klient i laborant. Numer strony jest na początku, bo
+/// koniec długiej nazwy nie mieści się pod zdjęciem.
+pub fn nazwa(sciezka: &Path) -> String {
+    let (plik, strona) = plik_i_strona(sciezka);
+    let nazwa = plik.file_stem().unwrap_or_default().to_string_lossy();
+    if strona == 0 { nazwa.into_owned() } else { format!("Strona {}, {nazwa}", strona + 1) }
+}
+
+// ---- odczyt
 
 /// Otwarty plik z nośnika.
 pub enum Czytnik {
@@ -373,6 +425,7 @@ impl Seek for Czytnik {
 
 /// Do czytania samego początku pliku. Cały plik szybciej odda [`wczytaj`].
 pub fn otworz(plik: &Path) -> io::Result<Czytnik> {
+    let (plik, _) = plik_i_strona(plik);
     if telefon::to_telefon(plik) {
         telefon::otworz(plik).map(Czytnik::Telefon)
     } else {
@@ -382,6 +435,7 @@ pub fn otworz(plik: &Path) -> io::Result<Czytnik> {
 
 /// Cały plik do pamięci.
 pub fn wczytaj(plik: &Path) -> io::Result<Vec<u8>> {
+    let (plik, _) = plik_i_strona(plik);
     if telefon::to_telefon(plik) {
         return telefon::wczytaj(plik, NAJWIEKSZY_PLIK);
     }
@@ -406,6 +460,7 @@ pub enum BladOdczytu {
 
 /// Cały plik, z pewnością, że to ten sam, który był na liście. `rozmiar`: ten z listy.
 pub fn wczytaj_do_druku(plik: &Path, rozmiar: u64) -> Result<Vec<u8>, BladOdczytu> {
+    let (plik, _) = plik_i_strona(plik);
     if telefon::to_telefon(plik) {
         return telefon::wczytaj_do_druku(plik, NAJWIEKSZY_PLIK)
             .map_err(|_| if telefon::odpowiada(plik) { BladOdczytu::Plik } else { BladOdczytu::Nosnik });
@@ -441,6 +496,13 @@ pub fn czytaj_liste(
                 continue;
             }
         };
+        let mut w_folderze = Folder::default();
+        let mut dodaj = |plik| {
+            bufor.push(plik);
+            if bufor.len() == PORCJA {
+                porcja(std::mem::take(&mut bufor));
+            }
+        };
         for wpis in wpisy {
             if przerwij.load(Ordering::Relaxed) {
                 return Ok(pominiete);
@@ -466,21 +528,14 @@ pub fn czytaj_liste(
                 }
                 continue;
             }
-            match przyjecie(&nazwa, Some(dane.len())) {
-                Przyjecie::Zdjecie => {
-                    bufor.push(Plik {
-                        sciezka: wpis.path(),
-                        rozmiar: dane.len(),
-                        zmieniony: dane.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    });
-                    if bufor.len() == PORCJA {
-                        porcja(std::mem::take(&mut bufor));
-                    }
-                }
-                Przyjecie::NaPozniej(rodzaj) => *pominiete.nieobslugiwane.entry(rodzaj).or_default() += 1,
-                Przyjecie::Nic => {}
-            }
+            let plik = || Plik {
+                sciezka: wpis.path(),
+                rozmiar: dane.len(),
+                zmieniony: dane.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            };
+            w_folderze.przyjmij(&nazwa, Some(dane.len()), plik).into_iter().for_each(&mut dodaj);
         }
+        w_folderze.koniec().for_each(&mut dodaj);
     }
     if !bufor.is_empty() {
         porcja(bufor);
@@ -497,7 +552,7 @@ mod testy {
     };
 
     #[test]
-    fn lista_pomija_smieci_i_liczy_nieobslugiwane() {
+    fn lista_pomija_smieci_i_surowe_pliki_z_para() {
         let korzen = std::env::temp_dir().join(format!("nosniki-test-{}", std::process::id()));
         let zapisz = |n: &str, t: &[u8]| {
             let p = korzen.join(n);
@@ -514,18 +569,43 @@ mod testy {
         zapisz(".thumbnails/1.jpg", b"x");
         zapisz("$RECYCLE.BIN/2.jpg", b"x");
         zapisz("telefon.HEIC", b"x");
+        zapisz("oferta.pdf", b"x");
+        // Z pary zostaje sam JPG, a RAW bez pary zostaje.
+        zapisz("aparat/IMG_1.CR2", b"x");
+        zapisz("aparat/img_1.jpg", b"x");
+        zapisz("aparat/IMG_2.CR2", b"x");
         zapisz("film.mp4", b"x");
         zapisz("notatka.txt", b"x");
         let mut porcje = Vec::new();
         let stop = AtomicBool::new(false);
         let pominiete = czytaj_liste(&korzen, &stop, |p| porcje.push(p)).unwrap();
-        assert_eq!(porcje.iter().map(Vec::len).collect::<Vec<_>>(), [500, 500, 205]);
-        assert_eq!(pominiete.nieobslugiwane, BTreeMap::from([("heic".into(), 1)]));
+        assert_eq!(porcje.iter().map(Vec::len).collect::<Vec<_>>(), [500, 500, 209]);
+        assert_eq!(pominiete, Pominiete::default());
+        let surowe = porcje.iter().flatten().filter(|p| p.sciezka.extension() == Some("CR2".as_ref()));
+        assert_eq!(surowe.map(|p| nazwa(&p.sciezka)).collect::<Vec<_>>(), ["IMG_2"]);
         assert!(porcje.iter().flatten().all(|p| p.zmieniony > SystemTime::UNIX_EPOCH));
         let stop = AtomicBool::new(true);
         czytaj_liste(&korzen, &stop, |_| panic!("miało być przerwane")).unwrap();
         fs::remove_dir_all(&korzen).unwrap();
         assert!(czytaj_liste(&korzen, &AtomicBool::new(false), |_| {}).is_err());
+    }
+
+    #[test]
+    fn strony_pdf_maja_wlasne_sciezki() {
+        let plik = Path::new(r"E:\Ślub\plan stołów.pdf");
+        assert_eq!(strona_pdf(plik, 0), plik);
+        assert_eq!(plik_i_strona(plik), (plik, 0));
+        let trzecia = strona_pdf(plik, 2);
+        assert_eq!(plik_i_strona(&trzecia), (plik, 2));
+        assert_eq!((nazwa(plik), nazwa(&trzecia)), ("plan stołów".into(), "Strona 3, plan stołów".into()));
+        assert!(to_pdf(plik) && to_pdf(&trzecia) && !to_pdf(Path::new("a.jpg")));
+        // Strona otwiera swój plik i zostaje w tym samym folderze.
+        assert_eq!(trzecia.parent(), plik.parent());
+        let prawdziwy = std::env::temp_dir().join(format!("nosniki-strona-{}.pdf", std::process::id()));
+        fs::write(&prawdziwy, b"pdf").unwrap();
+        assert_eq!(wczytaj(&strona_pdf(&prawdziwy, 7)).unwrap(), b"pdf");
+        assert_eq!(wczytaj_do_druku(&strona_pdf(&prawdziwy, 7), 3).unwrap(), b"pdf");
+        fs::remove_file(prawdziwy).unwrap();
     }
 
     #[test]

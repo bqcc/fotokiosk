@@ -1,19 +1,21 @@
 # Stan prac na 1.01.2027
 
-**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już cała obróbka na pełnym ekranie: kadr, obrót zdjęcia, odbicia i cięcie bez proporcji. Dalej zdjęcia HEIC z etapu 7 albo próba nowej wersji na kiosku.
+**Etap 4** z [PLAN.md](PLAN.md) (część 11) jest zrobiony: klient przechodzi całą drogę, od nośnika przez sprawdzenie zdjęć do zlecenia odebranego przez udawaną maszynę. Z prawdziwą maszyną program jeszcze nie rozmawiał i niczego nie wydrukował. Z etapu 2 zostały rzeczy do sprawdzenia na kiosku, są na liście niżej. Z etapu 5 jest już cała obróbka na pełnym ekranie: kadr, obrót zdjęcia, odbicia i cięcie bez proporcji. Zostało ostrzeżenie o małej rozdzielczości. Powiększania na pełnym ekranie nie będzie, tak zdecydował właściciel. **Etap 7** jest napisany przed etapem 6: program czyta wszystkie formaty zdjęć i dzieli zdjęcia z Androida na grupy. Zostały w nim próby na prawdziwych telefonach, zwłaszcza na iPhonie. Dalej etap 6.
 
 Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowaniu.
 
 ## Co działa
 
-- Wykrywanie pendrive'ów, kart, dysków USB i telefonów, lista zdjęć, podglądy JPG, PNG, TIFF, BMP i WebP.
+- Wykrywanie pendrive'ów, kart, dysków USB i telefonów, lista zdjęć i podglądy.
+- **Formaty plików:** JPG, PNG, GIF, BMP, TIFF, WebP, HEIC, HEIF, AVIF, JP2, JPEG XL, PDF i RAW. Z animacji bierzemy pierwszą klatkę. Każda strona PDF to osobne zdjęcie, najwyżej 100 z jednego pliku, a gdy jest ich więcej, mówi o tym komunikat. Z RAW bierzemy JPG, który aparat zapisał w środku. Gdy obok leży zdjęcie o tej samej nazwie, RAW nie widać.
 - Telefon albo aparat podłączony kablem działa jak każdy inny nośnik: foldery, filtr, wysyłanie i odkładanie zlecenia. Lista zaczyna się od zdjęć z aparatu. Gdy telefon jest zablokowany albo tylko się ładuje, ekran startowy mówi, co zrobić, a po odblokowaniu zdjęcia otwierają się same.
 - Formaty i ceny z plików CSV, do 4 formatów naraz. Nowy format albo papier wystarczy dopisać do CSV: lista i podgląd same go pokażą.
 - Wybór formatu ma dwie zakładki. „Lista” (domyślna) to tabela: format, papiery bez ramki, papiery z białą ramką. „Podgląd rzeczywisty” pokazuje odbitki w prawdziwej wielkości, od najmniejszej, przesuwane palcem albo przyciskami „Mniejsze” i „Większe”. Dotknięcie odbitki pokazuje pod nią papiery.
 - Lista zdjęć przewijana palcem, 7 wielkości, szczypanie.
 - Zakładka „Wszystkie”: zdjęcia z całego nośnika. „Sortuj” układa je wg daty, nazwy albo rozmiaru pliku w MB, w obie strony. Wg daty są pogrupowane miesiącami, z nagłówkiem „Lipiec 2026” i przyciskiem „Drukuj wszystkie”. Data to data pliku, nie data zrobienia zdjęcia z EXIF.
-- „Filtruj” otwiera kalendarz z zakresem dat. Działa we „Wszystkich” i w folderach, gdzie zmienia też liczby zdjęć na kafelkach.
-- Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami. Otwarty folder i droga do niego stoją w kolumnie z zamówieniem, razem z „Folder wyżej” i „Początek”. Gdy klient schowa kolumnę, ścieżka wraca nad zdjęcia. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
+- „Filtruj” otwiera kalendarz z zakresem dat. Obok niego są lata, z których są zdjęcia: dotknięcie roku od razu do niego przenosi, a „Cały rok” wybiera go w całości. Filtr działa we „Wszystkich” i w folderach, gdzie zmienia też liczby zdjęć na kafelkach. Gdy jest włączony, przycisk jest niebieski.
+- **Grupy zdjęć z telefonu:** przycisk z samą ikoną obok „Filtruj”. Otwiera okno „Skąd pokazać zdjęcia?”: Wszystko (na początek), Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu, Facebook, Instagram, Snapchat, Telegram, Signal, Viber, Bluetooth i Pozostałe, każda z liczbą zdjęć. Widać tylko grupy, które są w telefonie. Po wybraniu przycisk jest niebieski i ma ikonę grupy. Działa razem z datami i w folderach. Przycisk jest tylko przy telefonie i tylko wtedy, gdy są co najmniej dwie grupy.
+- Foldery jak w Eksploratorze Windows: kafelki folderów nad zdjęciami. Po wejściu do folderu pod nagłówkiem jest ścieżka: dotknięcie jej części przenosi do tego folderu, a „Folder wyżej” cofa o jeden. W głównym folderze i we „Wszystkich” ścieżki nie ma, a nazwa nośnika stoi w kolumnie z zamówieniem. Folder pokazuje, ile ma zdjęć i ile z nich wybrano. Po powrocie lista stoi tam, gdzie była.
 - **„Drukuj wszystkie”** jest przy każdym miesiącu we „Wszystkich”, a w folderach jeden raz, przy nazwie otwartego folderu. Pyta o zgodę i liczbę sztuk (na początek 1), podaje liczbę zdjęć, papier i cenę. Każde zdjęcie dostaje wpisaną liczbę, także wybrane wcześniej, a ustawione kadry zostają. Bierze tylko zdjęcia, które widać: bez podfolderów i bez tych, które ukrył filtr. Folder z samymi podfolderami przycisku nie ma. Przy układzie wg nazwy albo rozmiaru we „Wszystkich” też go nie ma, bo nie ma grup.
 - Wybieranie zdjęć, ramka kadru przesuwana palcem i zmieniana za rogi, cena na bieżąco.
 - „Zaznacz” włącza tryb zaznaczania: zielony pasek i obwódka, a dotknięcie zdjęcia tylko je zaznacza. Przytrzymanie zdjęcia albo „Od – do” zaznacza zakres: od pierwszego do następnego dotkniętego. „Zaznacz wszystkie wybrane” bierze wszystkie zdjęcia wybrane do druku, także z innych folderów i spoza filtra.
@@ -34,7 +36,7 @@ Decyzje właściciela są w części 13 planu. Obowiązują też przy projektowa
 - Wysyłanie: podsumowanie (sam rachunek, bez miniatur), pasek postępu z przyciskiem „Przerwij”, duży numer zlecenia na koniec. Gdy zdjęcie jest uszkodzone, program podaje jego nazwę i pozwala usunąć je z zamówienia. Zlecenie przerwane albo zatrzymane przez uszkodzone zdjęcie nie zużywa numeru.
 - `kiosk-serwer.exe` wydaje zlecenia maszynie i odkłada je do archiwum po potwierdzeniu odbioru.
 
-**Nie ma jeszcze:** powiększania zdjęcia szczypaniem na pełnym ekranie, ostrzeżenia o małej rozdzielczości, HEIC, Trybu Łatwego i panelu obsługi.
+**Nie ma jeszcze:** ostrzeżenia o małej rozdzielczości, Trybu Łatwego i panelu obsługi.
 
 ## Wysyłanie zleceń
 
@@ -49,6 +51,7 @@ Polecenia i próba z udawaną maszyną są w [README.md](README.md).
 - W oknie programu: wysłanie, przerwanie, uszkodzone zdjęcie i wersja próbna bez konta.
 - Obrót, odbicia i cięcie bez proporcji (1.01.2027): piąte zlecenie w próbie ma po jednym takim zdjęciu. Udawana maszyna odebrała je bez uwag, a pliki do druku obejrzane na ekranie mają właściwy wycinek, kąt i białe pola.
 - Droga przez „Sprawdź zdjęcia” (1.01.2027): trzy zdjęcia na dwóch papierach, usunięte, przywrócone i wysłane z okna. Udawana maszyna odebrała zlecenie bez uwag, a kadr ustawiony przed usunięciem jest w pliku do druku.
+- Wszystkie formaty plików (1.01.2027): zlecenie z okna z 24 zdjęciami, po jednym z każdego formatu i z 12 stronami PDF. Pliki do druku obejrzane na ekranie mają właściwą treść, obrót i wymiary. Uszkodzony HEIC nie wszedł do zamówienia. Tego zlecenia udawana maszyna nie odbierała, a zwykła próba z 2005 zdjęciami przeszła po zmianach bez uwag.
 
 ### Jak to działa
 
@@ -71,7 +74,7 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 - **Wysyłania do prawdziwej maszyny i wydruku** z nowego programu.
 - Szybkości przygotowania dużego zlecenia na kiosku i z prawdziwego pendrive'a. Kiosk ma wolniejszy procesor i dysk HDD.
 - Wyjęcia prawdziwego nośnika w trakcie wysyłania.
-- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Po dodaniu „Drukuj wszystkie” tak samo: 95% do 17,1 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
+- Nowego wyglądu, folderów i układu z równą wielkością zdjęć na samym kiosku. Na komputerze programisty, w 1920x1080, przewijanie 5000 zdjęć trzyma 60 klatek na sekundę na karcie NVIDIA i na zintegrowanej AMD, także z zaznaczonymi wszystkimi zdjęciami. Klatek dłuższych niż 25 ms nie ma, 95% trwa do 17,6 ms. Pomiar powtórzony po zwiększeniu odstępów, tylko na domyślnej karcie: 95% do 17,2 ms. Praca procesora na klatkę to zwykle 0,3 do 0,6 ms z dostępnych 16,7 ms. Ekran „Sprawdź zdjęcia” z 10 000 odbitek (5000 zdjęć na dwóch papierach) otwiera się w 10 ms i też trzyma 60 klatek: 95% do 17,1 ms, żadna powyżej 25 ms (1.01.2027, domyślna karta). Po dodaniu „Drukuj wszystkie” tak samo: 95% do 17,1 ms, a po dodaniu formatów i grup 95% do 17,0 ms. Pomiar nie obejmuje widoku folderów ani podglądu rzeczywistego.
 - **Cieni na liście na samym kiosku.** Na komputerze programisty (NVIDIA) niczego nie spowolniły: 5000 zdjęć, 95% klatek do 17,1 ms, żadna powyżej 25 ms, tak samo jak bez cieni. Intel HD 530 jest dużo słabszy. Gdyby lista tam szarpała, usunąć wywołania `cien_pod` w `kafelki.rs`.
 - Wydruku z białymi paskami, z ramką ustawioną w poprzek zdjęcia i ze zdjęciem obróconym podziałką na prawdziwej maszynie.
 - **Płynności podziałki na samym kiosku.** Każdy krok obrotu liczy procesor: na komputerze programisty 3 do 5 ms dla zdjęcia na cały ekran. Kiosk jest wolniejszy. Gdyby obrót szarpał, zmniejszyć podgląd na czas ruchu (`bok_podgladu` w `aplikacja.rs`).
@@ -80,7 +83,9 @@ Płynność listy i wielkość odbitek 1:1 właściciel sprawdził 31.12.2026, s
 - Wyjęcia nośnika na ekranie „Sprawdź zdjęcia”. Korzysta z tej samej drogi co lista, ale w oknie tego nie próbowano.
 - Odkładania zlecenia z prawdziwym pendrive'em i kartą. Próby były na dyskach wirtualnych. Zapisu kopii zdjęć pilnuje test, ale odłożenia zlecenia z kopią i powrotu do niego nie próbowano w oknie programu.
 - Wolnych nośników.
-- **iPhone'a i telefonów innych niż jeden Xiaomi.** Zachowania, których Xiaomi nie pokazał (zawieszenie, inne numery plików po ponownym podłączeniu, rozmiar pliku inny niż na liście), sprawdzają tylko testy na udawanym telefonie. iPhone ustawiony na „Zachowaj oryginały” oddaje HEIC, a tych program jeszcze nie czyta: pokazuje ich liczbę w komunikacie.
+- **Nowych formatów na samym kiosku.** Na komputerze programisty podgląd zdjęcia HEIC 12 Mpx powstaje w 165–236 ms, a miniatura w 2–11 ms, więc lista najpierw pokazuje miniaturę. Plik do druku: 110–130 ms. AVIF, JP2, RAW i strony PDF są szybsze. Kiosk jest wolniejszy.
+- **Grup zdjęć na prawdziwym telefonie.** Próba była na folderze z takimi nazwami, jakie tworzą Android i aplikacje. Producent albo nowa wersja aplikacji może użyć innej nazwy: takie zdjęcia trafią do „Pozostałych”, a nazwę dopisuje się w `zrodla.rs`.
+- **iPhone'a i telefonów innych niż jeden Xiaomi.** Zachowania, których Xiaomi nie pokazał (zawieszenie, inne numery plików po ponownym podłączeniu, rozmiar pliku inny niż na liście), sprawdzają tylko testy na udawanym telefonie. iPhone ustawiony na „Zachowaj oryginały” oddaje HEIC. Program już je czyta, ale z prawdziwego iPhone'a tego nie próbowano.
 - **Otwarcia zdjęć po podłączeniu telefonu na ekranie startowym.** Mają się otworzyć same, ale w oknie kiosku tego jeszcze nie widziano. Reszta drogi jest sprawdzona 31.12.2026 na Xiaomi: ekran „Odblokuj telefon”, wybór zdjęć, odpięcie telefonu w trakcie wybierania na 25 s, powrót i zlecenie z trzech zdjęć zapisane do folderu, bez wysyłki do maszyny.
 
 ## Telefony
@@ -112,12 +117,12 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 
 | Miejsce | Zawartość |
 |---|---|
-| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu`, `lista_zdjec`, `sprawdzanie_zamowienia` i `powiekszenie` (pełny ekran). Tu też folder w kolumnie (`otwarty_folder`) |
+| `crates/kiosk/src/styl/panel.rs` | kolory, wygląd przycisków i układ ekranów `start`, `wybor_formatu`, `lista_zdjec`, `sprawdzanie_zamowienia` i `powiekszenie` (pełny ekran). Tu też nazwa nośnika w kolumnie (`nosnik_w_kolumnie`) |
 | `crates/kiosk/src/motyw.rs` | wielkości napisów i wymiary. Test pilnuje kontrastu napisów |
 | `crates/kiosk/src/czesci.rs` | wspólne części: `Przycisk`, zakładki, belki, podpowiedź, ostrzeżenie. Tu też naciśnięcia palcem |
 | `crates/kiosk/src/ekrany.rs` | przyciski z działaniem i podpowiedzi, z których składają się ekrany, ścieżka folderów (`sciezka`), suwak, okna nad ekranem (`nakladka`), pytania i wysyłanie (`okno_pytania`) |
 | `crates/kiosk/src/klawiatura.rs` | klawiatura ekranowa i okno z liczbą sztuk |
-| `crates/kiosk/src/filtr.rs` | okna „Filtruj” (kalendarz) i „Sortuj” |
+| `crates/kiosk/src/filtr.rs` | okna „Filtruj” (lata i kalendarz), „Sortuj” i „Skąd pokazać zdjęcia?” z ikonami grup |
 | `crates/kiosk/src/edycja.rs` | zielony pasek zaznaczania i okna „Edytuj”, „Inny format” oraz „Drukuj wszystkie” |
 | `crates/kiosk/src/formaty.rs` | wybór formatu: lista, podgląd rzeczywisty i przycisk papieru |
 | `crates/kiosk/src/kafelki.rs` | zdjęcia na liście i na pełnym ekranie (ramka kadru, panel narzędzi, liczba sztuk, chmurki, podpis), podziałka do obracania, nazwy miesięcy i folderów z „Drukuj wszystkie” (`NazwaGrupy`) i kafelki folderów (`Teczka`) |
@@ -128,12 +133,15 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 | `crates/rdzen/src/obrobka.rs` | obrót i odbicia: przeliczanie miejsc między zdjęciem a ekranem |
 | `crates/rdzen/src/kadr.rs` | ramka kadru: przesuwanie, rogi, boki, granice obróconego zdjęcia |
 | `crates/obraz/src/skos.rs` | obracanie pikseli: szybkie do podglądu, dokładne do druku |
+| `crates/obraz/src/heif.rs`, `pdf.rs`, `raw.rs` | odczyt HEIC i AVIF, stron PDF i zdjęć z plików RAW |
+| `crates/obraz/heif/` | gotowy `heif.dll`, licencje i skrypt, który go buduje |
+| `crates/rdzen/src/zrodla.rs` | grupy zdjęć z telefonu i nazwy folderów, po których je poznajemy |
 | `crates/rdzen/src/sprawdzanie.rs` | zdjęcia usunięte przy sprawdzaniu, do przywrócenia |
 | `crates/rdzen/src/edycja.rs` | zmiany wielu zdjęć naraz, dodanie i zamiana formatu |
 | `crates/rdzen/src/zaznaczenie.rs` | które zdjęcia są zaznaczone i zakres „od – do” |
 | `crates/rdzen/src/kolejnosc.rs` | sortowanie wg daty, nazwy i rozmiaru |
 | `crates/rdzen/src/chmurki.rs` | ile chmurek mieści się nad zdjęciem |
-| `crates/rdzen/src/daty.rs` | grupy miesięcy, zakres dat, kalendarz i daty słownie |
+| `crates/rdzen/src/daty.rs` | grupy miesięcy, zakres dat, lata, kalendarz i daty słownie |
 | `crates/rdzen/src/klawiatura.rs` | co wpisuje każdy klawisz. Układy `Cyfry` i `Qwerty`. `Qwerty` jest gotowy, ale żaden ekran go jeszcze nie używa |
 | `crates/rdzen/src/foldery.rs` | co jest w otwartym folderze, ścieżka i położenie kafelków folderów |
 | `crates/rdzen/src/tasma.rs` | położenie odbitek 1:1 i skala ekranu (`PIKSELE_NA_MM`) |
@@ -141,12 +149,13 @@ Wszystkie istniejące ekrany mają wygląd „Panel”, wybrany przez właścici
 
 ### Zasady
 
-- **Jeden przycisk „Dalej” na ekranie**, zawsze w prawym dolnym rogu. Powrót jest w lewym dolnym. Niebieskie przejście mają tylko „Dalej”, główny przycisk pytania i to, co wybrane. Czerwony tylko przy kasowaniu.
+- **Jeden przycisk „Dalej” na ekranie**, zawsze w prawym dolnym rogu. Powrót jest w lewym dolnym. Niebieskie przejście mają tylko „Dalej”, główny przycisk pytania i to, co wybrane, a więc także włączony filtr i wybrana grupa. Czerwony tylko przy kasowaniu.
 - **Kolumnę z zamówieniem klient może schować** („Ukryj”) i przywrócić („Zamówienie”). Bez niej cena jest obok „Dalej”, a wybór papieru nad zdjęciami. „Dalej” nie zmienia miejsca. Następny klient znowu zaczyna z kolumną.
 - **Na dole zawsze jest zdanie, co teraz zrobić.** Naciśnięcie nieczynnego „Dalej” je podświetla (`zwroc_uwage`), zamiast nic nie robić.
-- **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok. Wyjątki właściciela pod zdjęciem: strzałki pełnego ekranu i trzy kropki.
+- **Kolor nigdy nie jest jedynym znakiem.** Wybrane ma też ptaszek, przycisk bez napisu ma podpis obok. Wyjątki właściciela: strzałki pełnego ekranu i trzy kropki pod zdjęciem oraz przycisk grup zdjęć z telefonu.
 - **„Wybrać” to do druku, „zaznaczyć” to do wspólnej zmiany.** Wybrane jest niebieskie z okrągłym ptaszkiem, zaznaczone zielone z kwadratowym polem. Tych słów i kolorów nie mieszać. Przyciski na zielonym pasku nie zmieniają miejsca, najwyżej szarzeją.
 - **Wybrane zdjęcie leży na jasnoniebieskiej karcie**, ma duży ptaszek wystający na tło i liczbę sztuk pośrodku niebieskiego paska. To, które klient obrabia, ma grubą niebieską obwódkę, uchwyty ramki i panel narzędzi.
+- **Suwak listy rusza się tylko złapany za uchwyt i przeciągnięty.** Dotknięcie obok uchwytu nic nie robi, żeby przypadkowy dotyk nie przerzucił listy.
 - **Panel narzędzi może przykrywać sąsiednie zdjęcia**, ale zawsze mieści się na ekranie. Gdy klient dotknie zdjęcia uciętego krawędzią, lista sama do niego podjeżdża.
 - **Nagłówek, stopka i kolumna rzucają cień na pole pracy**, a każde zdjęcie na liście lekki cień na tło.
 - **Napisy od 20 pikseli**, zwykłe 24. Przyciski od 64 pikseli, narzędzia pod zdjęciem mają pole dotyku od 70.
@@ -162,6 +171,9 @@ Logo i kolorów zakładu jeszcze nie znamy. Kolory zmienia się w jednym miejscu
 ### Pułapki
 
 - **Telefon nie ma litery dysku ani plików.** Jego zdjęcia mają ścieżki `telefon:\…`, więc `File::open` ich nie otworzy. Wszystko z nośnika czytać przez `nosniki::otworz`, `wczytaj` i `wczytaj_do_druku`.
+- **Strona PDF ma ścieżkę `plik.pdf|003`**, a pierwsza samo `plik.pdf`. Plik i numer rozdziela `nosniki::plik_i_strona`, a nazwę dla klienta podaje `nosniki::nazwa`. Ile stron ma PDF, wiadomo dopiero po jego otwarciu, więc dalsze strony dochodzą do listy w trakcie (`dolaz_strony`).
+- **Szukanie końca pliku w telefonie pobiera cały plik.** Miniaturę i wymiary czytać tylko od początku. Pilnuje tego test w `obraz/src/formaty.rs`.
+- **Bez `heif.dll` obok `kiosk.exe` program się nie uruchomi** i powie dlaczego. Inaczej zdjęcia z iPhone'ów po cichu by się nie otwierały.
 - **GPUI pokazuje naciśnięcie dopiero po oderwaniu palca**, więc na ekranie dotykowym `.active()` nic nie daje. Dlatego każdy element do naciskania dodaje `.child(miejsce(id, przewijany))` i pyta o `wcisniety(&id, cx)`. `Przycisk` i `zakladka` robią to same.
 - **Okno nad ekranem** musi wywołać `zapomnij_miejsca()`, inaczej palec naciska przyciski pod spodem. Tak robi `nakladka`, więc nowe okno wystarczy dopisać w niej.
 - **Odstęp między zdjęciami, pasek pod nimi, przyciski i rogi ramki** zmienia się stałymi `ODSTEP`, `PASEK`, `NARZEDZIA`, `ROG` i `DRUKUJ_WSZYSTKIE` w `siatka.rs`, a nie w `kafelki.rs`. Inaczej dotyk rozminie się z rysunkiem.

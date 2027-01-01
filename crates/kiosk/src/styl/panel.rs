@@ -3,7 +3,7 @@
 
 use super::{Karta, Narzedzia, Skorka, Stan, cien, cien_wewnatrz, przejscie};
 use crate::{
-    aplikacja::{Kiosk, Okno, Przegladanie},
+    aplikacja::{Kiosk, Okno},
     czesci::*,
     ekrany::{NOSNIKI, ikona_nosnika, opis_nosnika, sztuk},
     formaty::{WYSOKOSC_ODBITEK, WidokFormatow},
@@ -675,54 +675,29 @@ impl Kiosk {
             .children(kilka.then(|| spokojnie("Dotknij innego papieru, żeby wybierać na niego.")))
     }
 
-    /// Gdzie na nośniku jest klient i jak wrócić wyżej.
-    fn otwarty_folder(&self, cx: &mut Context<Self>) -> Div {
-        let poziom = self.otwarty.len();
-        let (nosnik, opis) = self.nosnik.as_ref().map(opis_nosnika).unwrap_or_default();
-        let (znak, nad) = match self.otwarty.split_last() {
-            None => (self.nosnik.as_ref().map_or(ikony::FOLDER, |n| ikona_nosnika(n.rodzaj)), opis),
-            Some((_, wyzsze)) => {
-                let wyzsze = wyzsze.iter().map(|f| f.to_string_lossy().into_owned());
-                (ikony::FOLDER, std::iter::once(nosnik).chain(wyzsze).collect::<Vec<_>>().join(" › "))
-            }
-        };
-        let tutaj = div()
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .child(ikona(znak, 40.0, ZNAK))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().line_height(px(34.0)).font_weight(FontWeight::BOLD).truncate().child(self.nazwa_otwartego()))
-                    .child(div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(TEKST_DRUGI)).truncate().child(nad)),
-            );
-        let wyzej = (poziom > 0).then(|| {
-            // Z pierwszego poziomu „wyżej” to już początek nośnika.
-            let poczatek = (poziom > 1).then(|| {
-                Przycisk::nowy("folder-poczatek", "Początek", Wyglad::Zwykly)
-                    .wysokosc(64.0)
-                    .klik(cx.listener(|k, _, _, cx| k.wroc_do_folderu(0, cx)))
-            });
+    /// Skąd są zdjęcia na liście.
+    fn nosnik_w_kolumnie(&self) -> Option<Div> {
+        let nosnik = self.nosnik.as_ref()?;
+        let (nazwa, opis) = opis_nosnika(nosnik);
+        let napisy = div()
+            .flex_1()
+            .min_w_0()
+            .child(div().line_height(px(34.0)).font_weight(FontWeight::BOLD).truncate().child(nazwa))
+            .child(div().text_size(px(DROBNE)).line_height(px(28.0)).text_color(rgb(TEKST_DRUGI)).truncate().child(opis));
+        Some(
             div()
+                .flex_none()
+                .mx(px(BRZEG))
+                .pt(px(12.0))
+                .pb(px(16.0))
                 .flex()
-                .gap(px(12.0))
-                .children(self.przycisk_folder_wyzej(cx).map(|p| p.wysokosc(64.0).rozciagniety()))
-                .children(poczatek)
-        });
-        div()
-            .flex_none()
-            .mx(px(BRZEG))
-            .pt(px(12.0))
-            .pb(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .border_b_1()
-            .border_color(rgba(LINIA))
-            .child(tutaj)
-            .children(wyzej)
+                .items_center()
+                .gap(px(16.0))
+                .border_b_1()
+                .border_color(rgba(LINIA))
+                .child(ikona(ikona_nosnika(nosnik.rodzaj), 40.0, ZNAK))
+                .child(napisy),
+        )
     }
 
     fn razem(&self, suma: &Suma, opis: String) -> Div {
@@ -757,15 +732,16 @@ impl Kiosk {
                     .gap(px(12.0))
                     .child(self.zakladki_przegladania(cx))
                     .child(self.przycisk_sortowania(cx))
-                    .child(self.przycisk_filtru(cx)),
+                    .child(self.przycisk_filtru(cx))
+                    .children(self.przycisk_grup(cx)),
             )
             .child(div().flex_1())
             .child(self.przycisk_zaznaczania(cx))
             .child(self.przyciski_wielkosci(64.0, cx))
             .children(self.przycisk_zamowienie(cx));
-        // Ścieżka stoi w kolumnie z zamówieniem. Nad zdjęciami jest tylko wtedy, gdy klient ją schował.
-        let w_folderach = self.przegladanie == Przegladanie::Foldery;
-        let foldery = (w_folderach && !self.zamowienie).then(|| {
+        // W folderze droga do niego stoi nad zdjęciami. Poza tym wystarcza nazwa nośnika w kolumnie.
+        let w_podfolderze = self.w_podfolderze();
+        let foldery = w_podfolderze.then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -780,6 +756,11 @@ impl Kiosk {
                 .children(self.przycisk_folder_wyzej(cx))
         });
         let zakres = self.filtr.ma_zakres().then(|| {
+            let dni = self.filtr.opis_zakresu();
+            let napis = match self.zrodlo {
+                Some(grupa) => format!("{}, tylko zdjęcia {dni}", grupa.nazwa()),
+                None => format!("Tylko zdjęcia {dni}"),
+            };
             div()
                 .flex()
                 .flex_none()
@@ -797,13 +778,13 @@ impl Kiosk {
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Tylko zdjęcia {}", self.filtr.opis_zakresu())),
+                        .child(napis),
                 )
                 .child(
-                    Przycisk::nowy("wszystkie-daty", "Pokaż wszystkie", Wyglad::Zwykly)
+                    Przycisk::nowy("pokaz-wszystkie", "Pokaż wszystkie", Wyglad::Zwykly)
                         .ikona_przed(ikony::KRZYZYK)
                         .wysokosc(64.0)
-                        .klik(cx.listener(|k, _, _, cx| k.pokaz_wszystkie_daty(cx))),
+                        .klik(cx.listener(|k, _, _, cx| k.pokaz_wszystkie(cx))),
                 )
         });
         // Bez kolumny papier zmienia się tutaj. Przy jednym nie ma czego wybierać.
@@ -864,7 +845,7 @@ impl Kiosk {
         let opis = if suma.sztuki == 0 { "Nie wybrano jeszcze zdjęć".to_string() } else { Self::opis_sumy(&suma) };
         let kolumna = div()
             .child(kroki(1))
-            .children(w_folderach.then(|| self.otwarty_folder(cx)))
+            .children(if w_podfolderze { None } else { self.nosnik_w_kolumnie() })
             .child(self.papiery_zamowienia(cx))
             .child(self.razem(&suma, opis))
             .child(div().flex().flex_none().p(px(BRZEG)).child(self.przycisk_do_sprawdzania(&suma, cx).rozciagniety()));

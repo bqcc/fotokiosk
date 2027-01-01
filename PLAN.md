@@ -66,8 +66,9 @@ Paczka zaleca C#, bo rozmowa z `MASZYNA` jest gotowa i sprawdzona drukiem. Wybie
 |---|---|---|
 | JPG, odczyt i zapis | `turbojpeg` | odczyt od razu w skali 1/2, 1/4, 1/8; zapis zgodny z plikami SPC (jakość 90, 4:2:0) |
 | Zmniejszanie | `fast_image_resize` | wykorzystuje SIMD |
-| HEIC, AVIF | `libheif` z `libde265` i `dav1d` | licencja LGPL, dlatego jako osobne pliki DLL |
-| PDF | PDFium przez `pdfium-render` | każda strona to osobne „zdjęcie” |
+| HEIC, HEIF, AVIF | `libheif` z `libde265` i `dav1d` | licencja LGPL, dlatego jako osobny plik `heif.dll` |
+| PDF | `hayro` | cały w Ruście, więc bez następnego pliku DLL (wcześniej plan mówił o PDFium). Każda strona to osobne „zdjęcie” |
+| JP2, JPEG XL | `hayro-jpeg2000`, `jxl-oxide` | |
 | PNG, TIFF, BMP, WebP, GIF | `image` | |
 | RAW z aparatów | podgląd JPG zapisany w pliku | bez pełnego wywoływania RAW |
 | Kolory | `moxcms`, w razie braków w CMYK `lcms2` | Display P3 i Adobe RGB na sRGB |
@@ -125,14 +126,14 @@ Folder: `C:\ProgramData\Fotokiosk`, z dostępem tylko dla konta kiosku i adminis
 | 1 | Start | „Podłącz telefon, pendrive lub kartę”. Przyciski: „Wybierz nośnik ręcznie”, „Popraw wysłane zlecenie” |
 | 2 | Format i papier | Od 1 do 4 wyborów. Lista z cenami albo podgląd rzeczywisty. Przy formacie widać tylko dostępne papiery (18x24 dziś wyłącznie błysk). Lista plików czyta się już w tle |
 | 3 | Zdjęcia | Zdjęcia podobnej wielkości, ułożone ciasno, na dole stały pasek: liczba sztuk, cena, „Dalej” |
-| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr, obrót podziałką, odbicia, pełny kadr z białymi paskami i cięcie bez proporcji. Później także powiększenie |
+| 4 | Szczegóły | Jedno zdjęcie na całym ekranie: kadr, obrót podziałką, odbicia, pełny kadr z białymi paskami i cięcie bez proporcji |
 | 5 | Sprawdź zdjęcia | Tylko wybrane zdjęcia. Zakładki: wszystkie i każdy format osobno. Można poprawić, usunąć i cofnąć usunięcie |
 | 6 | Podsumowanie | Cena, liczba sztuk, ostrzeżenia o małej rozdzielczości, „Wyślij” |
 | 7 | Gotowe | Numer zlecenia, „Możesz odłączyć nośnik” |
 
 - **Cofnięcie i przejście dalej** pokazują okno z pytaniem i krótkim podsumowaniem.
 - **Tryb Łatwy** to przełącznik widoczny zawsze w tym samym miejscu. Zmienia rozmiar przycisków i napisów, ukrywa kadrowanie i szczegóły, pokazuje duży znacznik na całym zdjęciu. Wybór i wcześniejsze kadry zostają.
-- **Kolejność i foldery:** wszystkie zdjęcia albo przeglądanie folderów. W obu widokach sortowanie wg daty, nazwy albo rozmiaru pliku i zakres dat od–do. Wg daty zdjęcia są w grupach miesięcznych. Dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu.
+- **Kolejność i foldery:** wszystkie zdjęcia albo przeglądanie folderów. W obu widokach sortowanie wg daty, nazwy albo rozmiaru pliku i zakres dat od–do. Wg daty zdjęcia są w grupach miesięcznych. Dla Androida także wg grup: Aparat, WhatsApp, Messenger, Pobrane, Zrzuty ekranu i inne aplikacje, które mają w telefonie zdjęcia.
 - **Przełącznik formatów** jest widoczny, gdy wybrano więcej niż jeden. Stuknięcie w zdjęcie dodaje aktywny format. Nad zdjęciem widać w chmurkach zamówienie w pozostałych formatach, np. „10x15 - 2”, najwyżej w dwóch liniach.
 - **Zaznaczanie wielu zdjęć** to osobny, zielony tryb. Zaznaczonym zdjęciom razem zmienia się liczbę sztuk, wybór do druku, ułożenie ramki, pełny kadr, odbicie i format.
 - **„Drukuj wszystkie”** wybiera naraz cały miesiąc albo otwarty folder, po pytaniu o zgodę i liczbę sztuk każdego zdjęcia.
@@ -152,7 +153,7 @@ Wymiary pochodzą z milimetrów w `kanaly.csv`. Skala to 36,4 piksela na cm, z e
 
 Otwarty folder pokazuje najpierw podfoldery, potem swoje zdjęcia, jak w Eksploratorze Windows. Kafelek folderu ma nazwę, zdjęcie z jego wnętrza, liczbę zdjęć i liczbę wybranych, razem z podfolderami. Foldery bez zdjęć są pominięte.
 
-Otwarty folder i droga do niego są w kolumnie z zamówieniem, żeby nie zabierać miejsca zdjęciom. „Folder wyżej” cofa o jeden, „Początek” wraca na górę nośnika. Gdy kolumna jest schowana, nad zdjęciami stoi ścieżka: dotknięcie jej części przenosi do tego folderu, a długa zachowuje początek i trzy ostatnie miejsca. Wybór zdjęć nie zależy od otwartego folderu.
+W głównym folderze i w widoku wszystkich zdjęć nazwa nośnika jest w kolumnie z zamówieniem, żeby nie zabierać miejsca zdjęciom. Po wejściu do folderu pod nagłówkiem stoi ścieżka: dotknięcie jej części przenosi do tego folderu, „Folder wyżej” cofa o jeden, a długa ścieżka zachowuje początek i trzy ostatnie miejsca. Wybór zdjęć nie zależy od otwartego folderu.
 
 ## 6. Przewijanie a kadrowanie
 
@@ -308,7 +309,7 @@ Kolejność jak w sprawdzonym module: obrót EXIF, kadr, zmniejszenie do 320 dpi
 
 ## 11. Etapy
 
-Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewijaniem zdjęć i backendem, bez wysyłania do maszyny.
+Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewijaniem zdjęć i backendem, bez wysyłania do maszyny. Od 1.01.2027 etap 7 jest przed etapem 6.
 
 | Etap | Zakres | Gotowe, gdy |
 |---|---|---|
@@ -316,9 +317,9 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | **2. Próba na kiosku i wygląd** (w toku) | Zrobione: dotyk i płynność na kiosku, poprawki po próbie, nowoczesny wygląd istniejących ekranów, wspólny dla wszystkich następnych (zasady w [STAN.md](STAN.md)), lista formatów, podgląd rzeczywisty, foldery ze ścieżką. Płynność i wielkość 1:1 potwierdzone 31.12.2026. Zostało: obejrzenie wyglądu na kiosku, szybkość z wolnym nośnikiem, odczyt z prawdziwego iPhone'a | Cele z części 7 zmierzone |
 | **3. Wysyłanie** (napisane 30.12.2026, bez prawdziwej maszyny) | Protokół, `order.xml`, licznik, `konto.dat`, JPG, `kiosk-serwer` | Bajty zgodne z wszystkimi wzorcami, `UdawanaMaszyna` bez uwag także dla 2005 zdjęć, `order.xml` identyczny ze zleceniami 653 i 654 |
 | **4. Pełna droga klienta** (zrobione 1.01.2027) | Ekran „Sprawdź zdjęcia”. Podsumowanie i wysłanie powstały już w etapie 3 | Od pendrive'a do zlecenia odebranego przez udawaną `MASZYNA` |
-| **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki, pełny kadr z białymi paskami, obrót podziałką, odbicia i cięcie bez proporcji (1.01.2027). Zostało: powiększenie na pełnym ekranie, ostrzeżenie o małej rozdzielczości | Kilka osób spoza zakładu kadruje bez pomocy |
-| **6. Odporność** | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
-| **7. Telefony i formaty** (w toku) | Zrobione: odczyt telefonów i aparatów przez kabel (31.12.2026). Zostało: podział zdjęć z Androida na grupy, próba z iPhone'em, HEIC, AVIF, PDF, RAW | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
+| **5. Szczegóły zdjęcia** (w toku) | Zrobione: cały ekran z kadrowaniem, obracanie ramki, pełny kadr z białymi paskami, obrót podziałką, odbicia i cięcie bez proporcji (1.01.2027). Zostało: ostrzeżenie o małej rozdzielczości | Kilka osób spoza zakładu kadruje bez pomocy |
+| **6. Odporność** (następny) | Kopie, odłączenie nośnika, poprawka 24 h, potwierdzenie na EPSON | Wyjęcie nośnika i wyłączenie prądu w dowolnej chwili nie gubi wyboru ani numeru |
+| **7. Telefony i formaty** (napisane 1.01.2027, przed etapem 6) | Zrobione: odczyt telefonów i aparatów przez kabel, wszystkie formaty plików, podział zdjęć z Androida na grupy. Zostało: próba z iPhone'em i grupy na kilku prawdziwych telefonach | Prawdziwe pliki z kilku telefonów mają właściwe kolory i obrót |
 | **8. Reszta ekranów** | Tryb Łatwy, format niestandardowy, panel obsługi z regulacją skali 1:1 | Wszystkie punkty `plan.txt` spełnione |
 | **9. Wdrożenie** | Próba bez druku, jedna odbitka, przejście na stałe według dokumentu 10 z paczki | Każdy druk za osobną zgodą. SPC zostaje zainstalowany jako droga powrotu |
 
@@ -326,7 +327,7 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 
 **Potem, jako etap 2 z `plan.txt`:** rabaty ilościowe, klatki z filmów, przesyłanie przez Wi-Fi i panel na komputerze firmowym. Już teraz przygotowuję na to trzy miejsca: progi cenowe w modelu, wspólny interfejs źródeł zdjęć i serwer działający niezależnie od ekranów.
 
-**Na komputerze programisty (Windows 11)** są Rust, CMake, NASM, Visual Studio Build Tools 2019 i Windows SDK z kompilatorem `fxc`. vcpkg dojdzie w etapie 7, dla HEIC. Program powstaje na Windows 11, ale działa docelowo na kiosku z Windows 10.
+**Na komputerze programisty (Windows 11)** są Rust, CMake, NASM, Visual Studio Build Tools 2019 i Windows SDK z kompilatorem `fxc`. Bibliotekę do HEIC i AVIF buduje osobny skrypt, `crates/obraz/heif/zbuduj-heif.ps1`, a gotowa jest w repozytorium. Program powstaje na Windows 11, ale działa docelowo na kiosku z Windows 10.
 
 ## 12. Ryzyka
 
@@ -355,13 +356,16 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 | Układ zdjęć | Bez kwadratowego tła. Wszystkie zdjęcia podobnej wielkości, pionowe naprawdę wyższe od poziomych, nawet kosztem równych rzędów |
 | Odstęp między zdjęciami | Większy, bo osoby starsze mogą mieć problem |
 | Wybór formatu | Przejrzysta lista bez prostokątów. Druga zakładka: podgląd rzeczywisty 1:1, z wyborem papieru |
-| Foldery | Jak w Eksploratorze Windows albo na Macu. Ścieżka w kolumnie z zamówieniem, a pasek ładowania zostaje pod nagłówkiem (1.01.2027, wcześniej ścieżka u góry) |
+| Foldery | Jak w Eksploratorze Windows albo na Macu. Ścieżka pod nagłówkiem, ale tylko wewnątrz folderu. W głównym folderze i we „Wszystkich” nazwa nośnika jest w kolumnie z zamówieniem. Pasek ładowania zostaje pod nagłówkiem (1.01.2027) |
 | Narzędzia pod zdjęciem | Tylko pod aktywnym: pełny ekran, obrót ramki, liczba sztuk na środku, pełny kadr, reset. Mogą przykrywać sąsiednie zdjęcia. Po odkliknięciu zostaje sama duża liczba, też na środku. „Obróć” dotyczy ramki, a nie zdjęcia (31.12.2026). Pełny ekran to same strzałki bez podpisu, a trzy kropki są pionowe (1.01.2027) |
-| Obróbka na pełnym ekranie | Obrót podziałką jak w iPhonie: bez pełnego kadru nie wychodzi poza zdjęcie, z pełnym kadrem powiększa białe pole. Cięcie bez proporcji tylko przy pełnym kadrze. Odbicia w menu pod trzema kropkami. X pyta o niezapisane zmiany. Wszystko osobno dla każdego formatu i nigdy na nośniku klienta (1.01.2027) |
+| Obróbka na pełnym ekranie | Obrót podziałką jak w iPhonie: bez pełnego kadru nie wychodzi poza zdjęcie, z pełnym kadrem powiększa białe pole. Cięcie bez proporcji tylko przy pełnym kadrze. Odbicia w menu pod trzema kropkami. X pyta o niezapisane zmiany. Wszystko osobno dla każdego formatu i nigdy na nośniku klienta. Bez powiększania zdjęcia, nie jest potrzebne (1.01.2027) |
 | „Drukuj wszystkie” | Przy każdym miesiącu, a w folderach po wejściu do folderu, tylko zdjęcia z niego samego. Pyta o liczbę sztuk, domyślnie 1. Zdjęcia wybrane wcześniej też dostają tę liczbę, a ich kadry zostają (1.01.2027) |
 | Liczba formatów w zleceniu | Najwyżej 4 (31.12.2026, wcześniej 3) |
 | Inne formaty tego samego zdjęcia | Chmurki nad zdjęciem, np. „9x13 - 1”, najwyżej w dwóch liniach, dalej „+1”. Skrót „ramka” zamiast „biała ramka”, a przy braku miejsca „13x18BR”. Podczas kadrowania półprzezroczyste (31.12.2026) |
-| Kolejność i filtr | „Sortuj”: wg nazwy, daty albo rozmiaru pliku w MB. „Filtruj”: zakres dat, także w folderach. Wg daty są grupy miesięczne (31.12.2026) |
+| Kolejność i filtr | „Sortuj”: wg nazwy, daty albo rozmiaru pliku w MB. „Filtruj”: zakres dat, także w folderach. Wg daty są grupy miesięczne (31.12.2026). Włączony filtr wyróżnia przycisk, a w kalendarzu można od razu przejść do innego roku (1.01.2027) |
+| Pliki, które czyta program | Wszystkie graficzne: JPG, PNG, GIF (jedna klatka), BMP, TIFF, WebP, HEIC, HEIF, AVIF, JP2, PDF i RAW (1.01.2027) |
+| Grupy zdjęć z Androida | Przycisk z samą ikoną obok „Filtruj”, po wybraniu z ikoną grupy. Na początek „Wszystko” (1.01.2027) |
+| Suwak listy | Tylko przeciąganie uchwytu. Dotknięcie obok niczego nie przewija (1.01.2027) |
 | Duplikat zdjęcia | Ten sam format, 1 sztuka, ramka na środku, obok oryginału (31.12.2026) |
 | Zaznaczanie wielu zdjęć | Osobny, wyraźnie pokazany tryb, z zakresem „od – do” i przyciskiem „Zaznacz wszystkie wybrane”. Zmiany dotyczą formatu wybranego w oknie albo wszystkich (31.12.2026) |
 | Sprawdzanie przed wysłaniem | Osobny ekran z podziałem na formaty i z zakładką „Wszystkie”. W podsumowaniu zostaje sam rachunek, bez miniatur (1.01.2027) |
@@ -375,4 +379,4 @@ Kolejność według decyzji z 30.12.2026: najpierw podstawowa aplikacja z przewi
 - Paczka `kiosk-pakiet.zip`: dokumenty 01–10, raport, kod modułu, wzorce.
 - GPUI: [repozytorium](https://github.com/zed-industries/gpui), [wersja 0.3.0](https://docs.rs/gpui/0.3.0/gpui/), [strona o Windows](https://gpui.rs/docs/platforms/windows/), [poprawka dotyku](https://github.com/zed-industries/gpui/pull/1227), [wymagania Zed](https://zed.dev/docs/installation).
 - Slint: [wydanie 1.16](https://slint.dev/blog/slint-1.16-released), [licencja bezpłatna](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md).
-- [mtp-rs](https://docs.rs/crate/mtp-rs/latest), [libheif](https://github.com/strukturag/libheif), [pdfium-render](https://github.com/ajrcarey/pdfium-render).
+- [mtp-rs](https://docs.rs/crate/mtp-rs/latest), [libheif](https://github.com/strukturag/libheif), [hayro](https://github.com/LaurenzV/hayro).

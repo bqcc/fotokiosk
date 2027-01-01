@@ -3,11 +3,21 @@
 //! Podglądy mają dwa poziomy. [`szybki`] bierze miniaturę zapisaną przez aparat i czyta zwykle
 //! do 128 KB. [`dokladny`] czyta cały plik, ale JPG rozpakowuje od razu zmniejszony.
 //! Obrót suwakiem i odbicia dokłada do podglądu [`obrobiony`]. Plik dla maszyny robi [`do_druku`].
+//!
+//! O rodzaju pliku decyduje zawartość, bo rozszerzenia bywają mylące. Kto co czyta: JPG turbojpeg,
+//! HEIC i AVIF [`heif`], RAW [`raw`], PDF [`pdf`], resztę biblioteka `image`.
 
 mod druk;
+mod heif;
+mod pdf;
+mod raw;
 mod skos;
 
+#[cfg(test)]
+mod formaty;
+
 pub use druk::{Odbitka, Wydruk, do_druku};
+pub use heif::sprawdz as sprawdz_heif;
 pub use skos::obrobiony;
 
 use fast_image_resize as fir;
@@ -16,7 +26,9 @@ use jiff::civil::DateTime;
 use std::{
     fmt,
     io::{self, BufRead, BufReader, Cursor, Read, Seek},
-    sync::{Mutex, MutexGuard},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, Once},
 };
 use turbojpeg::{Colorspace, Decompressor, PixelFormat, ScalingFactor};
 
@@ -65,45 +77,125 @@ fn wada(e: impl fmt::Display) -> Blad {
 
 const NAJWIECEJ_PAMIECI: usize = 1 << 30;
 
-/// Miniatura z EXIF. `None`, gdy plik jej nie ma albo nie można jej ufać.
+/// Biblioteka, która wywróci się na dziwnym pliku, nie może zabrać ze sobą wątku kiosku.
+fn ostroznie<T>(praca: impl FnOnce() -> Result<T, Blad>) -> Result<T, Blad> {
+    catch_unwind(AssertUnwindSafe(praca)).unwrap_or_else(|_| Err(wada("błąd biblioteki")))
+}
+
+enum Rodzaj {
+    Jpg,
+    Heif,
+    /// RAW albo zwykły TIFF, to się okaże dalej.
+    Raw,
+    Pdf,
+    Inny,
+}
+
+fn rodzaj(poczatek: &[u8]) -> Rodzaj {
+    if poczatek.starts_with(&[0xFF, 0xD8]) {
+        Rodzaj::Jpg
+    } else if heif::rozpoznaj(poczatek) {
+        Rodzaj::Heif
+    } else if raw::mozliwy(poczatek) {
+        Rodzaj::Raw
+    } else if pdf::rozpoznaj(poczatek) {
+        Rodzaj::Pdf
+    } else {
+        Rodzaj::Inny
+    }
+}
+
+fn rozszerzenie(plik: &Path, lista: &[&str]) -> bool {
+    plik.extension().is_some_and(|r| lista.iter().any(|l| r.eq_ignore_ascii_case(l)))
+}
+
+/// Czy zamiast całego pliku wystarczy kawałek, który weźmie [`z_kawalka`]. To pliki RAW: mają po
+/// kilkadziesiąt megabajtów, a zdjęcie w środku jeden albo dwa.
+pub fn wystarczy_kawalek(plik: &Path) -> bool {
+    const RAW: [&str; 24] = [
+        "3fr", "arw", "cr2", "cr3", "crw", "dng", "erf", "fff", "gpr", "iiq", "kdc", "mef", "mos", "mrw", "nef", "nrw",
+        "orf", "pef", "raf", "raw", "rw2", "rwl", "srw", "x3f",
+    ];
+    rozszerzenie(plik, &RAW)
+}
+
+/// Czy rozpakowanie całego zdjęcia trwa tak długo, że warto najpierw pokazać miniaturę, nawet gdy
+/// plik jest mały.
+pub fn ciezki(plik: &Path) -> bool {
+    rozszerzenie(plik, &["heic", "heif", "hif", "avif"])
+}
+
+/// Miniatura zapisana w pliku. `None`, gdy plik jej nie ma albo nie można jej ufać.
 pub fn szybki(plik: impl Read + Seek) -> Result<Option<Podglad>, Blad> {
     let mut plik = BufReader::with_capacity(64 << 10, plik);
-    let Some(naglowek) = naglowek_jpg(&mut plik)? else { return Ok(None) };
-    let Some(miniatura) = naglowek.exif.miniatura else { return Ok(None) };
-    let (szer, wys) = naglowek.wymiary;
-    let Ok(mut m) = podglad_jpg(&miniatura, u32::MAX) else { return Ok(None) };
+    let rodzaj = rodzaj(plik.fill_buf()?);
+    ostroznie(|| match rodzaj {
+        Rodzaj::Jpg => miniatura_jpg(&mut plik),
+        Rodzaj::Heif => {
+            let heif = heif::Heif::z_pliku(&mut plik)?;
+            let Some(mini) = heif.miniatura(0)? else { return Ok(None) };
+            Ok(Some(mini.na_ekran().gotowy(Orientation::NoTransforms, heif.wymiary()?)))
+        }
+        Rodzaj::Raw => match raw::otworz(&mut plik)? {
+            // Prawie każdy aparat ma w RAW zdjęcie 160 x 120.
+            Some(raw) => podglad_raw(&raw, &mut plik, 160).map(Some),
+            None => Ok(None),
+        },
+        Rodzaj::Pdf | Rodzaj::Inny => Ok(None),
+    })
+}
 
-    // Aparat często wpisuje zdjęcie 3:2 w miniaturę 4:3 i dodaje czarne pasy.
-    let (mini, cale) = (m.szer as f32 / m.wys as f32, szer as f32 / wys as f32);
-    if (mini > 1.0) != (cale > 1.0) && (mini / cale - 1.0).abs() > 0.1 {
-        return Ok(None);
-    }
-    if (mini / cale - 1.0).abs() > 0.02 {
-        let (s, w) = if mini > cale {
-            ((m.wys as f32 * cale).round() as u32, m.wys)
-        } else {
-            (m.szer, (m.szer as f32 / cale).round() as u32)
-        };
-        m = m.wytnij_srodek(s.max(1), w.max(1));
-    }
-    Ok(Some(m.gotowy(naglowek.exif.obrot, (szer, wys))))
+fn miniatura_jpg(plik: &mut (impl BufRead + Seek)) -> Result<Option<Podglad>, Blad> {
+    let Some(naglowek) = naglowek_jpg(plik)? else { return Ok(None) };
+    let Some(miniatura) = naglowek.exif.miniatura else { return Ok(None) };
+    let Ok(m) = podglad_jpg(&miniatura, u32::MAX) else { return Ok(None) };
+    Ok(m.bez_pasow(naglowek.wymiary).map(|m| m.gotowy(naglowek.exif.obrot, naglowek.wymiary)))
+}
+
+fn podglad_raw(raw: &raw::Raw, plik: &mut dyn heif::Plik, bok: u32) -> Result<Podglad, Blad> {
+    let wymiary = raw.wymiary();
+    let jpg = raw.wyjmij(plik, bok)?;
+    let obraz = match podglad_jpg(&jpg, bok)?.bez_pasow(wymiary) {
+        Some(obraz) => obraz,
+        None => podglad_jpg(&raw.wyjmij(plik, u32::MAX)?, bok)?,
+    };
+    Ok(obraz.zmniejsz(bok)?.gotowy(raw.obrot, wymiary))
+}
+
+/// Podgląd z pliku, z którego nie trzeba czytać wszystkiego. `None`: jednak trzeba.
+pub fn z_kawalka(mut plik: impl Read + Seek, bok: u32) -> Result<Option<Podglad>, Blad> {
+    ostroznie(|| raw::otworz(&mut plik)?.map(|raw| podglad_raw(&raw, &mut plik, bok)).transpose())
 }
 
 /// Szerokość / wysokość po obrocie, z samego początku pliku. `None`: nie da się ustalić.
 pub fn proporcja(plik: impl Read + Seek) -> Result<Option<f32>, Blad> {
-    let mut czytnik = BufReader::with_capacity(16 << 10, plik);
-    let (wymiary, obrot) = if czytnik.fill_buf()?.starts_with(&[0xFF, 0xD8]) {
-        match naglowek_jpg(&mut czytnik)? {
-            Some(n) => (n.wymiary, n.exif.obrot),
-            None => return Ok(None),
-        }
-    } else {
-        let czytnik = image::ImageReader::new(czytnik).with_guessed_format()?;
-        let mut dekoder = czytnik.into_decoder().map_err(wada)?;
-        (dekoder.dimensions(), dekoder.orientation().unwrap_or(Orientation::NoTransforms))
-    };
+    let mut plik = BufReader::with_capacity(16 << 10, plik);
+    let rodzaj = rodzaj(plik.fill_buf()?);
+    let (wymiary, obrot) = ostroznie(|| {
+        Ok(match rodzaj {
+            Rodzaj::Jpg => match naglowek_jpg(&mut plik)? {
+                Some(n) => (n.wymiary, n.exif.obrot),
+                None => ((0, 0), Orientation::NoTransforms),
+            },
+            Rodzaj::Heif => (heif::Heif::z_pliku(&mut plik)?.wymiary()?, Orientation::NoTransforms),
+            // Kształty stron podaje [`strony_pdf`], razem z ich liczbą.
+            Rodzaj::Pdf => ((0, 0), Orientation::NoTransforms),
+            Rodzaj::Raw | Rodzaj::Inny => match raw_albo_nic(&rodzaj, &mut plik)? {
+                Some(raw) => (raw.wymiary(), raw.obrot),
+                None => {
+                    plik.rewind()?;
+                    let mut dekoder = czytnik(plik)?.into_decoder().map_err(wada)?;
+                    (dekoder.dimensions(), dekoder.orientation().unwrap_or(Orientation::NoTransforms))
+                }
+            },
+        })
+    })?;
     let (szer, wys) = if na_bok(obrot) { (wymiary.1, wymiary.0) } else { wymiary };
     Ok((szer > 0 && wys > 0).then_some(szer as f32 / wys as f32))
+}
+
+fn raw_albo_nic(rodzaj: &Rodzaj, plik: &mut dyn heif::Plik) -> Result<Option<raw::Raw>, Blad> {
+    if matches!(rodzaj, Rodzaj::Raw) { raw::otworz(plik) } else { Ok(None) }
 }
 
 fn na_bok(obrot: Orientation) -> bool {
@@ -111,26 +203,88 @@ fn na_bok(obrot: Orientation) -> bool {
     matches!(obrot, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
 }
 
-/// Podgląd z całego pliku, dłuższy bok ma najwyżej `bok` pikseli.
-pub fn dokladny(dane: Vec<u8>, bok: u32) -> Result<Podglad, Blad> {
-    // O rodzaju decyduje zawartość: rozszerzenia bywają mylące.
-    if dane.starts_with(&[0xFF, 0xD8]) {
-        let naglowek = naglowek_jpg(&mut Cursor::new(&dane))?.ok_or_else(|| wada("zły nagłówek JPG"))?;
-        let obraz = podglad_jpg(&dane, bok)?.zmniejsz(bok)?;
-        Ok(obraz.gotowy(naglowek.exif.obrot, naglowek.wymiary))
-    } else {
-        let _blokada = jeden_naraz();
-        let Inny { mut obraz, obrot, .. } = inny_format(&dane)?;
-        let oryginal = (obraz.szer, obraz.wys);
-        obraz.piksele.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
-        Ok(obraz.zmniejsz(bok)?.gotowy(obrot, oryginal))
-    }
+/// Proporcje kolejnych stron PDF, najwyżej `ile`, i liczba wszystkich.
+pub fn strony_pdf(dane: Arc<Vec<u8>>, ile: usize) -> Result<(Vec<f32>, usize), Blad> {
+    ostroznie(|| pdf::strony(dane, ile))
 }
 
-/// PNG, BMP, TIFF i WebP trzeba rozpakować w całości, więc tylko jeden naraz.
+/// Podgląd z całego pliku, dłuższy bok ma najwyżej `bok` pikseli. `strona` liczy się tylko w PDF.
+pub fn dokladny(dane: Arc<Vec<u8>>, strona: usize, bok: u32) -> Result<Podglad, Blad> {
+    ostroznie(|| match rodzaj(&dane) {
+        Rodzaj::Jpg => {
+            let naglowek = naglowek_jpg(&mut Cursor::new(&*dane))?.ok_or_else(|| wada("zły nagłówek JPG"))?;
+            let obraz = podglad_jpg(&dane, bok)?.zmniejsz(bok)?;
+            Ok(obraz.gotowy(naglowek.exif.obrot, naglowek.wymiary))
+        }
+        Rodzaj::Heif => {
+            // Podglądy liczy kilka wątków naraz, więc jednego zdjęcia nie dzielimy.
+            let heif = heif::Heif::z_pamieci(&dane, 0)?;
+            let wymiary = heif.wymiary()?;
+            let obraz = match heif.miniatura(bok)? {
+                Some(mini) => mini,
+                None => {
+                    let _pamiec = druk::zajmij_pamiec(heif::pamiec(wymiary));
+                    heif.rozpakuj()?
+                }
+            };
+            Ok(obraz.zmniejsz(bok)?.na_ekran().gotowy(Orientation::NoTransforms, wymiary))
+        }
+        Rodzaj::Pdf => {
+            let mut wymiary = (0, 0);
+            let obraz = pdf::strona(dane, strona, |szer, wys| {
+                wymiary = (szer.round().max(1.0) as u32, wys.round().max(1.0) as u32);
+                bok as f32 / szer.max(wys)
+            })?;
+            Ok(obraz.na_ekran().gotowy(Orientation::NoTransforms, wymiary))
+        }
+        rodzaj @ (Rodzaj::Raw | Rodzaj::Inny) => {
+            let mut plik = Cursor::new(&*dane);
+            if let Some(raw) = raw_albo_nic(&rodzaj, &mut plik)? {
+                return podglad_raw(&raw, &mut plik, bok);
+            }
+            let _blokada = jeden_naraz();
+            let (Inny { obraz, obrot, .. }, oryginal) = match maly_jpeg2000(&dane, bok)? {
+                Some(gotowy) => gotowy,
+                None => {
+                    let inny = inny_format(&dane)?;
+                    let oryginal = (inny.obraz.szer, inny.obraz.wys);
+                    (inny, oryginal)
+                }
+            };
+            Ok(obraz.zmniejsz(bok)?.na_ekran().gotowy(obrot, oryginal))
+        }
+    })
+}
+
+/// JPEG 2000 w najmniejszej zapisanej wielkości, która wystarczy, i wymiary oryginału.
+fn maly_jpeg2000(dane: &[u8], bok: u32) -> Result<Option<(Inny, (u32, u32))>, Blad> {
+    use hayro_jpeg2000::{DecodeSettings, Image};
+    let Ok(obraz) = Image::new(dane, &DecodeSettings::default()) else { return Ok(None) };
+    let oryginal @ (szer, wys) = (obraz.width(), obraz.height());
+    let skala = bok as f32 / szer.max(wys) as f32;
+    if skala >= 1.0 {
+        return Ok(None);
+    }
+    let cel = [szer, wys].map(|b| (b as f32 * skala).ceil().max(1.0) as u32);
+    let ustawienia = DecodeSettings { target_resolution: Some(cel.into()), ..DecodeSettings::default() };
+    let obraz = Image::new(dane, &ustawienia).map_err(wada)?;
+    Ok(Some((z_dekodera(obraz)?, oryginal)))
+}
+
+/// PNG, BMP, TIFF, WebP i inne trzeba rozpakować w całości, więc tylko jeden naraz.
 fn jeden_naraz() -> MutexGuard<'static, ()> {
     static JEDEN_NARAZ: Mutex<()> = Mutex::new(());
     JEDEN_NARAZ.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Czytnik biblioteki `image`, który zna też JPEG 2000 i JPEG XL.
+fn czytnik<R: BufRead + Seek>(plik: R) -> io::Result<image::ImageReader<R>> {
+    static DODATKI: Once = Once::new();
+    DODATKI.call_once(|| {
+        hayro_jpeg2000::integration::register_decoding_hook();
+        jxl_oxide::integration::register_image_decoding_hook();
+    });
+    image::ImageReader::new(plik).with_guessed_format()
 }
 
 struct Inny {
@@ -142,29 +296,26 @@ struct Inny {
 }
 
 fn inny_format(dane: &[u8]) -> Result<Inny, Blad> {
-    let mut czytnik = image::ImageReader::new(Cursor::new(dane)).with_guessed_format()?;
+    let mut czytnik = czytnik(Cursor::new(dane))?;
     let mut limity = image::Limits::default();
     limity.max_alloc = Some(NAJWIECEJ_PAMIECI as u64);
     czytnik.limits(limity);
-    let mut dekoder = czytnik.into_decoder().map_err(wada)?;
+    z_dekodera(czytnik.into_decoder().map_err(wada)?)
+}
+
+fn z_dekodera(mut dekoder: impl ImageDecoder) -> Result<Inny, Blad> {
+    let (szer, wys) = dekoder.dimensions();
+    if szer as usize * wys as usize * 4 > NAJWIECEJ_PAMIECI {
+        return Err(wada("zdjęcie jest za duże"));
+    }
     let obrot = dekoder.orientation().unwrap_or(Orientation::NoTransforms);
     // Uszkodzony profil albo opis nie przekreśla dobrego zdjęcia.
     let icc = dekoder.icc_profile().unwrap_or_default();
     let exif = dekoder.exif_metadata().unwrap_or_default();
     let obraz = image::DynamicImage::from_decoder(dekoder).map_err(wada)?;
-    let (szer, wys) = (obraz.width(), obraz.height());
-    let mut piksele = obraz.into_rgba8().into_raw();
-    for p in piksele.as_chunks_mut::<4>().0 {
-        // Przezroczyste miejsca na papierze będą białe.
-        if p[3] != 255 {
-            let a = u32::from(p[3]);
-            for k in &mut p[..3] {
-                *k = ((u32::from(*k) * a + 255 * (255 - a) + 127) / 255) as u8;
-            }
-            p[3] = 255;
-        }
-    }
-    Ok(Inny { obraz: Obraz { szer, wys, piksele }, obrot, icc, exif })
+    let mut obraz = Obraz { szer, wys, piksele: obraz.into_rgba8().into_raw() };
+    obraz.na_bialym();
+    Ok(Inny { obraz, obrot, icc, exif })
 }
 
 struct NaglowekJpg {
@@ -341,6 +492,43 @@ struct Obraz {
 }
 
 impl Obraz {
+    /// Przezroczyste miejsca na papierze będą białe.
+    fn na_bialym(&mut self) {
+        for p in self.piksele.as_chunks_mut::<4>().0 {
+            if p[3] != 255 {
+                let a = u32::from(p[3]);
+                for k in &mut p[..3] {
+                    *k = ((u32::from(*k) * a + 255 * (255 - a) + 127) / 255) as u8;
+                }
+                p[3] = 255;
+            }
+        }
+    }
+
+    /// RGBA na BGRA, którego chce karta graficzna.
+    fn na_ekran(mut self) -> Self {
+        self.piksele.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        self
+    }
+
+    /// Miniatura zdjęcia o podanych wymiarach. Aparat często wpisuje zdjęcie 3:2 w miniaturę 4:3
+    /// i dodaje czarne pasy. `None`: miniatura jest ułożona inaczej niż zdjęcie.
+    fn bez_pasow(self, (szer, wys): (u32, u32)) -> Option<Self> {
+        let (mini, cale) = (self.szer as f32 / self.wys as f32, szer as f32 / wys as f32);
+        if (mini > 1.0) != (cale > 1.0) && (mini / cale - 1.0).abs() > 0.1 {
+            return None;
+        }
+        if (mini / cale - 1.0).abs() <= 0.02 {
+            return Some(self);
+        }
+        let (s, w) = if mini > cale {
+            ((self.wys as f32 * cale).round() as u32, self.wys)
+        } else {
+            (self.szer, (self.szer as f32 / cale).round() as u32)
+        };
+        Some(self.wytnij_srodek(s.max(1), w.max(1)))
+    }
+
     fn zmniejsz(self, bok: u32) -> Result<Self, Blad> {
         let dluzszy = self.szer.max(self.wys);
         if dluzszy <= bok {
@@ -450,7 +638,7 @@ mod testy {
     }
 
     fn dokladny(plik: &Path, bok: u32) -> Result<Podglad, Blad> {
-        super::dokladny(std::fs::read(plik)?, bok)
+        super::dokladny(std::fs::read(plik)?.into(), 0, bok)
     }
 
     #[test]

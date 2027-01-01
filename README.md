@@ -24,7 +24,7 @@ cargo run --release -p kiosk -- --rozmiar 1920x1080 --folder dane/zdjecia-probne
 | `--dane <folder>` | konto, licznik i zlecenia w innym folderze niż `C:\ProgramData\Fotokiosk` |
 | `--pomiar <plik>` | sam przewija listę i zapisuje wyniki do pliku. Czyta folder z `--folder`, a bez niego podłączony telefon |
 
-Wyjście: Alt+F4. Folder do skopiowania na kiosk tworzy `zbuduj.ps1`.
+Wyjście: Alt+F4. Folder do skopiowania na kiosk tworzy `zbuduj.ps1`. Obok `kiosk.exe` musi leżeć `heif.dll`, bez niego program się nie uruchomi.
 
 Gdy obok programu leży folder `Zdjęcia pokazowe`, dwukrotne kliknięcie włącza pokaz z tymi zdjęciami. Pokaz ma własny folder danych i niczego nie wysyła.
 
@@ -53,7 +53,7 @@ Do każdego można dodać `--dane <folder>`. Serwer nie ma domyślnego portu ani
 | Folder | Zawartość |
 |---|---|
 | `crates/rdzen` | produkty, ceny, kadr, wybór, układ zdjęć, gesty. Bez ekranu i dysku |
-| `crates/obraz` | podglądy zdjęć i pliki JPG do druku |
+| `crates/obraz` | odczyt wszystkich formatów, podglądy zdjęć i pliki JPG do druku. W `heif` jest biblioteka do HEIC i AVIF |
 | `crates/nosniki` | wykrywanie nośników i telefonów, lista zdjęć i odczyt plików. Tylko odczyt |
 | `crates/zlecenia` | konto, licznik, `order.xml`, foldery zleceń |
 | `crates/maszyna` | rozmowa z maszyną. W `testy` są nagrane bajty, z którymi porównują testy |
@@ -66,3 +66,5 @@ Do każdego można dodać `--dane <folder>`. Serwer nie ma domyślnego portu ani
 ## Potrzebne do budowania
 
 Rust, CMake, NASM oraz Visual Studio Build Tools z Windows SDK.
+
+`heif.dll` (libheif, libde265 i dav1d) jest w repozytorium gotowy. Nową wersję buduje `crates/obraz/heif/zbuduj-heif.ps1`, który pobiera źródła i potrzebuje jeszcze Gita i Pythona 3.10 albo nowszego. Biblioteki libheif i libde265 są na licencji LGPL: ich licencje jadą na kiosk razem z programem, a plik można podmienić na własny.

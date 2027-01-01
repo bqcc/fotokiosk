@@ -30,6 +30,12 @@ kamadak-exif = "0.6"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff", "gif", "webp"] }
 jiff = "0.2"
 moxcms = "0.8"
+# Nowe formaty. HEIC i AVIF czyta heif.dll, opis w crates/obraz/heif.
+libloading = "0.8"
+memchr = "2.8"
+hayro = "0.10"
+hayro-jpeg2000 = "0.6"
+jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 getrandom = "0.4"
 raw-window-handle = "0.6"
 async-channel = "2"

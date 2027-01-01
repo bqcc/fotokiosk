@@ -98,6 +98,8 @@ fn main() {
     let przygotuj = || -> Result<_, String> {
         let u = ustawienia()?;
         let produkty = wczytaj_produkty(&u.dane)?;
+        // Bez tej biblioteki każde zdjęcie z iPhone'a wyglądałoby na uszkodzone.
+        obraz::sprawdz_heif()?;
         let wysylka = if u.pomiar.is_none() { Wysylka::otworz(&u.dane)? } else { None };
         Ok((u, produkty, wysylka))
     };

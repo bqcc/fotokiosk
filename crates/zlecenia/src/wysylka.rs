@@ -19,7 +19,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
@@ -28,6 +28,8 @@ use std::{
 use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
 
 const WOLNE_MIEJSCE: u64 = 500 << 20;
+/// Biblioteki do zdjęć potrafią potrzebować więcej niż zwykłe 2 MB.
+const STOS: usize = 8 << 20;
 
 /// Jedno zdjęcie w jednym formacie.
 #[derive(Clone, Debug)]
@@ -142,11 +144,11 @@ impl Drop for Roboczy<'_> {
 }
 
 fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: impl Fn(usize) + Sync) -> Result<Vec<Linia>, Blad> {
-    // To samo zdjęcie w kilku formatach czytamy z nośnika tylko raz.
+    // To samo zdjęcie w kilku formatach i strony jednego PDF czytamy z nośnika tylko raz.
     let mut grupy: Vec<Vec<usize>> = Vec::new();
     let mut ktora = HashMap::new();
     for (i, p) in pozycje.iter().enumerate() {
-        let nr = *ktora.entry(&p.plik).or_insert(grupy.len());
+        let nr = *ktora.entry(nosniki::plik_i_strona(&p.plik).0).or_insert(grupy.len());
         if nr == grupy.len() {
             grupy.push(Vec::new());
         }
@@ -171,10 +173,10 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
                 nosniki::wczytaj_do_druku(&pierwsza.plik, pierwsza.rozmiar)
             };
             let dane = match dane {
-                Ok(dane) => dane,
+                Ok(dane) => Arc::new(dane),
                 Err(BladOdczytu::Nosnik) => return drop(koniec.set(Blad::Nosnik)),
                 Err(BladOdczytu::Plik) => {
-                    zle.lock().unwrap().push(nr);
+                    zle.lock().unwrap().extend(grupa);
                     postep(gotowe.fetch_add(grupa.len(), Relaxed) + grupa.len());
                     continue;
                 }
@@ -185,7 +187,7 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
                 }
                 match jedno(&pozycje[i], &numery[i], &dane, folder) {
                     Ok(linia) => _ = linie[i].set(linia),
-                    Err(Blad::Zdjecia(_)) => zle.lock().unwrap().push(nr),
+                    Err(Blad::Zdjecia(_)) => zle.lock().unwrap().push(i),
                     Err(e) => return drop(koniec.set(e)),
                 }
                 postep(gotowe.fetch_add(1, Relaxed) + 1);
@@ -193,7 +195,13 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
         }
     };
     let watki = thread::available_parallelism().map_or(1, |n| (n.get() - 1).clamp(1, 4));
-    thread::scope(|s| (0..watki).for_each(|_| _ = s.spawn(pracuj)));
+    let nie_ruszyl = thread::scope(|s| {
+        let start = |_| thread::Builder::new().stack_size(STOS).spawn_scoped(s, pracuj).err();
+        (0..watki).filter_map(start).next()
+    });
+    if let Some(e) = nie_ruszyl {
+        return Err(Blad::Obsluga(format!("nie można uruchomić wątku: {e}")));
+    }
 
     if przerwij.load(Relaxed) {
         return Err(Blad::Przerwane);
@@ -204,29 +212,31 @@ fn zdjecia(pozycje: &[Pozycja], folder: &Path, przerwij: &AtomicBool, postep: im
     let mut zle = zle.into_inner().unwrap();
     if !zle.is_empty() {
         zle.sort_unstable();
-        zle.dedup();
-        return Err(Blad::Zdjecia(zle.into_iter().map(|nr| pozycje[grupy[nr][0]].plik.clone()).collect()));
+        // Zdjęcie złe w kilku formatach wymieniamy raz.
+        let mut wymienione = HashSet::new();
+        let pliki = zle.into_iter().map(|i| &pozycje[i].plik).filter(|&p| wymienione.insert(p));
+        return Err(Blad::Zdjecia(pliki.cloned().collect()));
     }
     let linie = linie.into_iter().map(OnceLock::into_inner).collect::<Option<_>>();
     linie.ok_or_else(|| Blad::Obsluga("nie wszystkie zdjęcia zostały przygotowane".into()))
 }
 
-fn jedno(p: &Pozycja, numer: &str, dane: &[u8], folder: &Path) -> Result<Linia, Blad> {
+fn jedno(p: &Pozycja, numer: &str, dane: &Arc<Vec<u8>>, folder: &Path) -> Result<Linia, Blad> {
     let zle = || Blad::Zdjecia(Vec::new());
     // Biblioteka, która wywróci się na dziwnym pliku, nie może wywrócić kiosku.
-    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, p.kadr, p.obrobka, p.odbitka)));
+    let (_, strona) = nosniki::plik_i_strona(&p.plik);
+    let wydruk = catch_unwind(AssertUnwindSafe(|| obraz::do_druku(dane, strona, p.kadr, p.obrobka, p.odbitka)));
     let wydruk = wydruk.map_err(|_| zle())?.map_err(|_| zle())?;
     let obraz = format!("{}_{numer}_CH{:03}.jpg", p.sztuki, p.kanal);
     pliki::zapisz_na_dysk(&folder.join(&obraz), &wydruk.jpg)
         .map_err(|e| Blad::Obsluga(format!("błąd zapisu na dysku: {e}")))?;
     let zmieniony = || Timestamp::try_from(p.zmieniony).unwrap_or(Timestamp::UNIX_EPOCH).to_zoned(TimeZone::system());
-    let tekst = |t: Option<&std::ffi::OsStr>| t.unwrap_or_default().to_string_lossy().into_owned();
     Ok(Linia {
         kanal: p.kanal,
         tiraz: p.tiraz,
         sztuki: p.sztuki,
-        folder: tekst(p.plik.parent().map(Path::as_os_str)),
-        nazwa: tekst(p.plik.file_stem()),
+        folder: p.plik.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned(),
+        nazwa: nosniki::nazwa(&p.plik),
         obraz,
         data: wydruk.zrobione.unwrap_or_else(|| zmieniony().datetime()),
         data_z_aparatu: wydruk.zrobione.is_some(),
@@ -354,6 +364,27 @@ mod testy {
         assert_eq!(z.pliki.len(), 5);
         let jpg = |i: usize| m.czytaj_plik(&z.nazwa, &z.pliki[i].0).unwrap();
         assert!(jpg(0) != jpg(1) && jpg(0) == jpg(2) && jpg(0) != jpg(3));
+    }
+
+    #[test]
+    fn strony_pdf_to_osobne_odbitki() {
+        let (dane, nosnik) = kiosk("wysylka-pdf");
+        let w = Wysylka::otworz(&dane).unwrap().unwrap();
+        let plik = nosnik.join("plan.pdf");
+        fs::write(&plik, include_bytes!("../../obraz/testy/dwie-strony.pdf")).unwrap();
+        let strona = |nr| Pozycja { plik: nosniki::strona_pdf(&plik, nr), ..pozycja(&plik, 203, 1) };
+        // Trzeciej strony nie ma, a pozostałe są dobre.
+        let wynik = w.wyslij(&[strona(0), strona(1), strona(2)], &AtomicBool::new(false), |_| {});
+        assert_eq!(wynik, Err(Blad::Zdjecia(vec![nosniki::strona_pdf(&plik, 2)])));
+        w.wyslij(&[strona(0), strona(1)], &AtomicBool::new(false), |_| {}).unwrap();
+
+        let m = Magazyn::otworz(&dane, Dziennik::default()).unwrap();
+        let z = &m.lista()[0];
+        let jpg = |i: usize| m.czytaj_plik(&z.nazwa, &z.pliki[i].0).unwrap();
+        assert!(jpg(0) != jpg(1));
+        let xml = String::from_utf8(m.czytaj_plik(&z.nazwa, r"DATA\order.xml").unwrap()).unwrap();
+        let nazwy: Vec<_> = xml.split("<LigneDeCommande>").skip(1).map(|l| pole(l, "NomFichier").unwrap()).collect();
+        assert_eq!(nazwy, ["plan", "Strona 2, plan"]);
     }
 
     #[test]

@@ -72,6 +72,20 @@ ikony! {
     /// Kasowanie ostatniego znaku.
     COFNIJ = "cofnij.svg";
     SHIFT = "shift.svg";
+    /// Wybór grupy zdjęć z telefonu, a niżej znaki tych grup.
+    GRUPY = "grupy.svg";
+    APARAT = "aparat.svg";
+    WHATSAPP = "whatsapp.svg";
+    MESSENGER = "messenger.svg";
+    POBRANE = "pobrane.svg";
+    ZRZUTY = "zrzuty.svg";
+    FACEBOOK = "facebook.svg";
+    INSTAGRAM = "instagram.svg";
+    SNAPCHAT = "snapchat.svg";
+    TELEGRAM = "telegram.svg";
+    SIGNAL = "signal.svg";
+    VIBER = "viber.svg";
+    BLUETOOTH = "bluetooth.svg";
 }
 
 pub struct Zasoby;

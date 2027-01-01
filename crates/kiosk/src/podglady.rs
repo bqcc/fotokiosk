@@ -12,7 +12,7 @@ use rdzen::{
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
@@ -22,6 +22,10 @@ use std::{
 const LIMIT_PAMIECI: usize = 250 << 20;
 /// Mniejsze pliki czytamy od razu w całości, miniatura nic by nie przyspieszyła.
 const MALY_PLIK: u64 = 1_500_000;
+/// Z jednego PDF pokazujemy najwyżej tyle stron. Książka zasypałaby listę zdjęć.
+pub const NAJWIECEJ_STRON: usize = 100;
+/// Biblioteki do zdjęć potrafią potrzebować więcej niż zwykłe 2 MB.
+const STOS: usize = 8 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Poziom {
@@ -34,13 +38,14 @@ struct Zadanie {
     id: ZdjecieId,
     sciezka: PathBuf,
     poziom: Poziom,
+    /// Dłuższy bok w pikselach ekranu, jakiego potrzebuje lista.
     bok: u32,
 }
 
 pub struct Wynik {
     sesja: u32,
     id: ZdjecieId,
-    bok: u32,
+    poziom: Poziom,
     obraz: Result<Option<Wpis>, Blad>,
 }
 
@@ -48,7 +53,7 @@ pub struct Wpis {
     pub obraz: Arc<RenderImage>,
     /// Wymiary zdjęcia po obrocie.
     pub oryginal: (u32, u32),
-    /// Dla jakiej wielkości pola powstał. Zero: miniatura z aparatu.
+    /// Dla jakiej wielkości pola powstał. Zero: miniatura z aparatu, za mała na to pole.
     bok: u32,
     bajty: usize,
     uzyty: u64,
@@ -72,6 +77,8 @@ struct Kolejka {
     zmierzone: HashSet<ZdjecieId>,
     /// Numer trwającego mierzenia, zero: żadne.
     mierzenie: u32,
+    /// Ostatnio czytany PDF. Następne strony nie czekają już na nośnik.
+    pdf: Option<(PathBuf, Arc<Vec<u8>>)>,
 }
 
 impl Kolejka {
@@ -81,6 +88,26 @@ impl Kolejka {
         let nr = self.zadania.iter().position(|z| !tylko_miniatury || z.poziom == Poziom::Miniatura)?;
         self.zadania.remove(nr)
     }
+
+    fn pdf(&self, plik: &Path) -> Option<Arc<Vec<u8>>> {
+        self.pdf.as_ref().filter(|(p, _)| p == plik).map(|(_, dane)| dane.clone())
+    }
+}
+
+/// To, co program dowiedział się w tle o zdjęciach z listy.
+#[derive(Default)]
+pub struct Poznane {
+    pub proporcje: Vec<(ZdjecieId, f32)>,
+    pub strony: Vec<Strony>,
+}
+
+/// Plik PDF, który lista zna na razie z pierwszej strony.
+pub struct Strony {
+    pub plik: ZdjecieId,
+    /// Proporcje stron od drugiej, najwyżej do [`NAJWIECEJ_STRON`].
+    pub dalsze: Vec<f32>,
+    /// Plik ma więcej stron, niż pokazujemy.
+    pub uciety: bool,
 }
 
 #[derive(Default)]
@@ -138,7 +165,8 @@ impl Podglady {
         let rdzenie = thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..(rdzenie - 1).clamp(2, 6) {
             let (wspolne, nadaj) = (wspolne.clone(), nadaj.clone());
-            thread::spawn(move || pracuj(&wspolne, &nadaj));
+            let watek = thread::Builder::new().stack_size(STOS);
+            watek.spawn(move || pracuj(&wspolne, &nadaj)).expect("wątek podglądów");
         }
         let puste = Self {
             wspolne,
@@ -244,7 +272,7 @@ impl Podglady {
         match wynik.obraz {
             Ok(Some(wpis)) => {
                 // Miniatura mogła dojść po dokładnym podglądzie.
-                if self.gotowe.get(&wynik.id).is_some_and(|stary| stary.bok > wynik.bok) {
+                if self.gotowe.get(&wynik.id).is_some_and(|stary| stary.bok > wpis.bok) {
                     return proporcja;
                 }
                 self.bajty += wpis.bajty;
@@ -254,14 +282,14 @@ impl Podglady {
                 }
             }
             Ok(None) => _ = self.bez_miniatury.insert(wynik.id),
-            Err(_) if wynik.bok == 0 => _ = self.bez_miniatury.insert(wynik.id),
+            Err(_) if wynik.poziom == Poziom::Miniatura => _ = self.bez_miniatury.insert(wynik.id),
             Err(Blad::Obraz(_)) => _ = self.uszkodzone.insert(wynik.id),
             Err(Blad::Odczyt(_)) => _ = self.nieczytelne.insert(wynik.id),
         }
         proporcja
     }
 
-    /// Czyta w tle proporcje zdjęć, żeby układ był gotowy, zanim klient do nich dojedzie.
+    /// Czyta w tle proporcje zdjęć i strony PDF, żeby układ był gotowy, zanim klient do nich dojedzie.
     /// Najpierw okolica tego, co widać (`Widok::ksztalty`), potem dalej w dół listy, na końcu
     /// to, co zostało nad nią. `oddaj` dostaje nowe proporcje i liczbę zdjęć, które jeszcze
     /// czekają. Kończy się, gdy `oddaj` zwróci `false`, zacznie się nowe mierzenie albo nośnik
@@ -269,7 +297,7 @@ impl Podglady {
     pub fn mierz(
         &mut self,
         zdjecia: Vec<(ZdjecieId, PathBuf)>,
-        oddaj: impl FnMut(Vec<(ZdjecieId, f32)>, usize) -> bool + Send + 'static,
+        oddaj: impl FnMut(Poznane, usize) -> bool + Send + 'static,
     ) {
         self.mierzenie += 1;
         let (nr, wspolne) = (self.mierzenie, self.wspolne.clone());
@@ -278,14 +306,15 @@ impl Podglady {
             kolejka.mierzenie = nr;
             kolejka.zmierzone.clear();
         }
-        thread::spawn(move || {
+        let praca = move || {
             zmierz(&wspolne, nr, &zdjecia, oddaj);
             let mut kolejka = zablokuj(&wspolne.kolejka);
             if kolejka.mierzenie == nr {
                 kolejka.mierzenie = 0;
             }
             wspolne.nowe.notify_all();
-        });
+        };
+        thread::Builder::new().stack_size(STOS).spawn(praca).expect("wątek mierzenia");
     }
 
     /// Ustala, co przygotować: najpierw widoczne, potem zapas. Zastępuje całą poprzednią
@@ -313,15 +342,10 @@ impl Podglady {
                 }
                 let bok = potrzebny.next_multiple_of(64);
                 let plik = &pliki[id as usize];
-                let maly = plik.rozmiar < MALY_PLIK;
-                let zadanie = |poziom| Zadanie {
-                    sesja: self.sesja,
-                    id,
-                    sciezka: plik.sciezka.clone(),
-                    poziom,
-                    bok: if poziom == Poziom::Miniatura { 0 } else { bok },
-                };
-                if !jest && !maly && !self.bez_miniatury.contains(&id) {
+                let maly = plik.rozmiar < MALY_PLIK && !obraz::ciezki(&plik.sciezka);
+                let zadanie = |poziom| Zadanie { sesja: self.sesja, id, sciezka: plik.sciezka.clone(), poziom, bok };
+                let miniatura = !maly && !self.bez_miniatury.contains(&id) && !nosniki::to_pdf(&plik.sciezka);
+                if !jest && miniatura {
                     miniatury.push(zadanie(Poziom::Miniatura));
                 }
                 if !szybko || maly {
@@ -371,7 +395,7 @@ fn zmierz(
     wspolne: &Wspolne,
     nr: u32,
     zdjecia: &[(ZdjecieId, PathBuf)],
-    mut oddaj: impl FnMut(Vec<(ZdjecieId, f32)>, usize) -> bool,
+    mut oddaj: impl FnMut(Poznane, usize) -> bool,
 ) {
     const NARAZ: usize = 8;
     const CO_ILE: Duration = Duration::from_millis(150);
@@ -380,7 +404,7 @@ fn zmierz(
     let miejsca: HashMap<_, _> = zdjecia.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
     let mut zostalo = vec![true; zdjecia.len()];
     let (mut ile_zostalo, mut dalej, mut bledy) = (zdjecia.len(), 0, 0);
-    let (mut gotowe, mut ostatnio) = (Vec::new(), Instant::now());
+    let (mut gotowe, mut ostatnio) = (Poznane::default(), Instant::now());
     while ile_zostalo > 0 && bledy < ZNIKNAL {
         let mut paczka: Vec<usize> = {
             let mut kolejka = zablokuj(&wspolne.kolejka);
@@ -401,15 +425,28 @@ fn zmierz(
         if !okolica {
             paczka = (dalej..zdjecia.len()).chain(0..dalej).filter(|&i| zostalo[i]).take(NARAZ).collect();
         }
+        // PDF trzeba przeczytać cały, więc po nim od razu przychodzi kolej na podglądy.
+        if let Some(nr) = paczka.iter().position(|&i| nosniki::to_pdf(&zdjecia[i].1)) {
+            paczka.truncate(nr + 1);
+        }
         dalej = paczka.last().map_or(0, |i| i + 1);
         {
             let _kolej = zablokuj(&wspolne.odczyt);
             for &i in &paczka {
                 let (id, sciezka) = &zdjecia[i];
-                match nosniki::otworz(sciezka).map_err(Blad::from).and_then(obraz::proporcja) {
+                let proporcja = if nosniki::to_pdf(sciezka) {
+                    strony(wspolne, nr, sciezka, okolica).map(|(proporcje, razem)| {
+                        let uciety = razem > proporcje.len();
+                        gotowe.strony.push(Strony { plik: *id, dalsze: proporcje.iter().skip(1).copied().collect(), uciety });
+                        proporcje.first().copied()
+                    })
+                } else {
+                    nosniki::otworz(sciezka).map_err(Blad::from).and_then(obraz::proporcja)
+                };
+                match proporcja {
                     Ok(p) => {
                         bledy = 0;
-                        gotowe.extend(p.map(|p| (*id, p)));
+                        gotowe.proporcje.extend(p.map(|p| (*id, p)));
                     }
                     Err(Blad::Odczyt(_)) => bledy += 1,
                     Err(Blad::Obraz(_)) => bledy = 0,
@@ -442,6 +479,23 @@ fn zmierz(
     oddaj(gotowe, 0);
 }
 
+/// Proporcje stron PDF i ile jest ich razem. Plik z okolicy zaraz przyda się podglądom, więc
+/// zostaje w pamięci.
+fn strony(wspolne: &Wspolne, nr: u32, plik: &Path, zapamietaj: bool) -> Result<(Vec<f32>, usize), Blad> {
+    let gotowy = zablokuj(&wspolne.kolejka).pdf(plik);
+    let dane = match gotowy {
+        Some(dane) => dane,
+        None => Arc::new(nosniki::wczytaj(plik)?),
+    };
+    {
+        let mut kolejka = zablokuj(&wspolne.kolejka);
+        if zapamietaj && kolejka.mierzenie == nr {
+            kolejka.pdf = Some((plik.into(), dane.clone()));
+        }
+    }
+    obraz::strony_pdf(dane, NAJWIECEJ_STRON)
+}
+
 fn pracuj(wspolne: &Wspolne, nadaj: &Sender<Wynik>) {
     loop {
         let zadanie = {
@@ -455,10 +509,10 @@ fn pracuj(wspolne: &Wspolne, nadaj: &Sender<Wynik>) {
             }
         };
         let obraz = wykonaj(wspolne, &zadanie);
-        let Zadanie { sesja, id, poziom, bok, .. } = zadanie;
+        let Zadanie { sesja, id, poziom, .. } = zadanie;
         zablokuj(&wspolne.kolejka).w_toku.remove(&(sesja, id, poziom));
         if let Some(obraz) = obraz
-            && nadaj.send_blocking(Wynik { sesja, id, bok, obraz }).is_err()
+            && nadaj.send_blocking(Wynik { sesja, id, poziom, obraz }).is_err()
         {
             return;
         }
@@ -469,18 +523,53 @@ fn pracuj(wspolne: &Wspolne, nadaj: &Sender<Wynik>) {
 fn wykonaj(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Option<Wpis>, Blad>> {
     let podglad = match z.poziom {
         Poziom::Miniatura => nosniki::otworz(&z.sciezka).map_err(Blad::from).and_then(obraz::szybki),
-        Poziom::Dokladny => {
-            let dane = {
-                let _kolej = zablokuj(&wspolne.odczyt);
-                if !zablokuj(&wspolne.kolejka).potrzebne.contains(&(z.sesja, z.id)) {
-                    return None;
+        Poziom::Dokladny => dokladny(wspolne, z)?.map(Some),
+    };
+    Some(podglad.map(|p| {
+        p.map(|p| {
+            // Miniatury z nowych telefonów bywają tak duże, że całe zdjęcie nic by nie poprawiło.
+            let wystarczy = z.poziom == Poziom::Dokladny || p.szer.max(p.wys) >= z.bok;
+            gotowy_wpis(p, if wystarczy { z.bok } else { 0 })
+        })
+    }))
+}
+
+fn dokladny(wspolne: &Wspolne, z: &Zadanie) -> Option<Result<Podglad, Blad>> {
+    let (plik, strona) = nosniki::plik_i_strona(&z.sciezka);
+    let pdf = nosniki::to_pdf(plik);
+    let dane = {
+        let _kolej = zablokuj(&wspolne.odczyt);
+        let zapamietany = {
+            let kolejka = zablokuj(&wspolne.kolejka);
+            if !kolejka.potrzebne.contains(&(z.sesja, z.id)) {
+                return None;
+            }
+            kolejka.pdf(plik)
+        };
+        if obraz::wystarczy_kawalek(plik) {
+            match nosniki::otworz(plik).map_err(Blad::from).and_then(|p| obraz::z_kawalka(p, z.bok)) {
+                Ok(None) => {}
+                Ok(Some(podglad)) => return Some(Ok(podglad)),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        match zapamietany {
+            Some(dane) => dane,
+            None => match nosniki::wczytaj(plik) {
+                Ok(dane) => {
+                    let dane = Arc::new(dane);
+                    let mut kolejka = zablokuj(&wspolne.kolejka);
+                    // Po zmianie nośnika nie może tu zostać nic po poprzednim kliencie.
+                    if pdf && kolejka.w_toku.contains(&(z.sesja, z.id, z.poziom)) {
+                        kolejka.pdf = Some((plik.into(), dane.clone()));
+                    }
+                    dane
                 }
-                nosniki::wczytaj(&z.sciezka).map_err(Blad::from)
-            };
-            dane.and_then(|dane| obraz::dokladny(dane, z.bok)).map(Some)
+                Err(e) => return Some(Err(e.into())),
+            },
         }
     };
-    Some(podglad.map(|p| p.map(|p| gotowy_wpis(p, z.bok))))
+    Some(obraz::dokladny(dane, strona, z.bok))
 }
 
 fn gotowy_wpis(p: Podglad, bok: u32) -> Wpis {
@@ -519,8 +608,8 @@ mod testy {
         }
         let (mut numery, mut zostalo) = (Vec::new(), Vec::new());
         zmierz(&wspolne, 1, &zdjecia, |znane, ile| {
-            assert!(znane.iter().all(|z| z.1 == 1.5));
-            numery.extend(znane.iter().map(|z| z.0));
+            assert!(znane.proporcje.iter().all(|z| z.1 == 1.5));
+            numery.extend(znane.proporcje.iter().map(|z| z.0));
             zostalo.push(ile);
             true
         });
@@ -539,6 +628,35 @@ mod testy {
     #[test]
     fn po_zniknieciu_nosnika_nie_czyta_bez_konca() {
         assert_eq!(kolejno("brak", 500, false, &[]), (vec![], vec![0]));
+    }
+
+    #[test]
+    fn pdf_podaje_strony_i_zostaje_w_pamieci() {
+        let pdf = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\obraz\testy\dwie-strony.pdf");
+        let wspolne = Wspolne::default();
+        {
+            let mut kolejka = zablokuj(&wspolne.kolejka);
+            (kolejka.mierzenie, kolejka.ksztalty) = (1, [7].into());
+        }
+        let mut strony = Vec::new();
+        zmierz(&wspolne, 1, &[(7, pdf.clone())], |znane, _| {
+            strony.extend(znane.proporcje.iter().map(|z| (z.0, vec![z.1], false)));
+            strony.extend(znane.strony.into_iter().map(|s| (s.plik, s.dalsze, s.uciety)));
+            true
+        });
+        assert_eq!(strony, [(7, vec![1.5], false), (7, vec![0.5], false)]);
+        assert!(zablokuj(&wspolne.kolejka).pdf(&pdf).is_some());
+
+        // Druga strona bierze plik z pamięci, a po zmianie nośnika nic w niej nie zostaje.
+        let sciezka = nosniki::strona_pdf(&pdf, 1);
+        let zadanie = Zadanie { sesja: 1, id: 8, sciezka, poziom: Poziom::Dokladny, bok: 64 };
+        assert!(wykonaj(&wspolne, &zadanie).is_none());
+        zablokuj(&wspolne.kolejka).potrzebne.insert((1, 8));
+        let wpis = wykonaj(&wspolne, &zadanie).unwrap().unwrap().unwrap();
+        assert_eq!((wpis.proporcja(), wpis.bok), (0.5, 64));
+        *zablokuj(&wspolne.kolejka) = Kolejka { potrzebne: [(1, 8)].into(), ..Kolejka::default() };
+        wykonaj(&wspolne, &zadanie).unwrap().unwrap();
+        assert!(zablokuj(&wspolne.kolejka).pdf.is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! Telefon robi jedną rzecz naraz, a jego sterownik potrafi zamilknąć na minuty. Dlatego każdy
 //! ma własny wątek i kolejkę, a kto na niego czeka, po [`CISZA`] dostaje błąd.
 
-use crate::{Nosnik, Plik, Pominiete, Przyjecie, Rodzaj, Stan, przyjecie};
+use crate::{Folder, Nosnik, Plik, Pominiete, Rodzaj, STRONA, Stan};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsString,
@@ -371,6 +371,7 @@ fn lista(
                 continue;
             }
         };
+        let mut w_folderze = Folder::default();
         for (sciezka, o) in obiekty {
             if o.ukryty {
                 continue;
@@ -382,16 +383,14 @@ fn lista(
                 }
                 continue;
             }
-            match przyjecie(&o.nazwa, o.rozmiar) {
-                Przyjecie::Zdjecie => bufor.push(Plik {
-                    sciezka,
-                    rozmiar: o.rozmiar.unwrap_or(0),
-                    zmieniony: o.zmieniony.unwrap_or(SystemTime::UNIX_EPOCH),
-                }),
-                Przyjecie::NaPozniej(rodzaj) => *pominiete.nieobslugiwane.entry(rodzaj).or_default() += 1,
-                Przyjecie::Nic => {}
-            }
+            let plik = || Plik {
+                sciezka,
+                rozmiar: o.rozmiar.unwrap_or(0),
+                zmieniony: o.zmieniony.unwrap_or(SystemTime::UNIX_EPOCH),
+            };
+            bufor.extend(w_folderze.przyjmij(&o.nazwa, o.rozmiar, plik));
         }
+        bufor.extend(w_folderze.koniec());
         // Setki małych folderów nie mogą setki razy układać listy na ekranie.
         if bufor.len() >= crate::PORCJA || !bufor.is_empty() && ostatnio.elapsed() > Duration::from_millis(400) {
             porcja(std::mem::take(&mut bufor));
@@ -444,7 +443,7 @@ fn waga_folderu(sciezka: &Path) -> Option<u32> {
 
 /// Android pozwala na znaki, które w ścieżce Windows znaczą co innego.
 fn bezpieczna_nazwa(nazwa: &str) -> String {
-    let nazwa: String = nazwa.chars().map(|c| if matches!(c, '\\' | '/') || c.is_control() { '_' } else { c }).collect();
+    let nazwa: String = nazwa.chars().map(|c| if matches!(c, '\\' | '/' | STRONA) || c.is_control() { '_' } else { c }).collect();
     if matches!(nazwa.as_str(), "" | "." | "..") { "_".into() } else { nazwa }
 }
 
@@ -759,6 +758,7 @@ mod testy {
             pliki,
             [
                 r"Pamięć\DCIM\Camera\1.JPG",
+                r"Pamięć\DCIM\Camera\2.heic",
                 r"Pamięć\DCIM\Screenshots\z.jpg",
                 r"Karta SD\DCIM\100\k.jpg",
                 r"Pamięć\Download\p.jpeg",
@@ -766,7 +766,7 @@ mod testy {
                 r"Pamięć\Muzyka\okładka.png",
             ]
         );
-        assert_eq!(pominiete, Pominiete { nieobslugiwane: BTreeMap::from([("heic".into(), 1)]), foldery: 0 });
+        assert_eq!(pominiete, Pominiete::default());
     }
 
     #[test]

@@ -70,6 +70,27 @@ pub fn pierwszy_dzien_tygodnia((rok, miesiac): Miesiac) -> usize {
     (niedziela_zero as usize + 6) % 7
 }
 
+/// Dokąd przeskoczyć z miesiąca `teraz` po wybraniu roku: do tego samego miesiąca, a gdy nie ma
+/// w nim zdjęć, do najbliższego w tym roku, w którym są.
+pub fn miesiac_w_roku(rok: u16, teraz: Miesiac, ze_zdjeciami: impl Iterator<Item = Miesiac>) -> Miesiac {
+    let w_roku = ze_zdjeciami.filter(|m| m.0 == rok);
+    w_roku.min_by_key(|m| m.1.abs_diff(teraz.1)).unwrap_or((rok, teraz.1))
+}
+
+/// Które z lat ze zdjęciami pokazać naraz, gdy mieści się ich `ile`, oraz lata, do których
+/// prowadzą strzałki. Widać zawsze `teraz` albo lata obok niego.
+pub fn lata_na_ekranie(lata: &[u16], teraz: u16, ile: usize) -> (Option<u16>, &[u16], Option<u16>) {
+    if lata.len() <= ile {
+        return (None, lata, None);
+    }
+    // Dwa pola zajmują strzałki. Liczymy od końca, żeby najnowszych lat było od razu jak najwięcej.
+    let ile = ile - 2;
+    let miejsce = lata.partition_point(|&r| r < teraz).min(lata.len() - 1);
+    let do_ = lata.len() - (lata.len() - 1 - miejsce) / ile * ile;
+    let od = do_.saturating_sub(ile);
+    (od.checked_sub(1).map(|i| lata[i]), &lata[od..do_], lata.get(do_).copied())
+}
+
 /// Z których dni widać zdjęcia.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Filtr {
@@ -127,6 +148,28 @@ mod testy {
         let d = (2026, 7, 4);
         assert_eq!(nazwa_miesiaca(miesiac(d)), "Lipiec 2026");
         assert_eq!((slownie(d), krotko(d)), ("4 lipca 2026".into(), "04.07.2026".into()));
+    }
+
+    #[test]
+    fn przeskok_do_innego_roku() {
+        let zdjecia = [(2019, 3), (2019, 11), (2024, 7)];
+        let dokad = |rok, teraz| miesiac_w_roku(rok, teraz, zdjecia.into_iter());
+        assert_eq!(dokad(2019, (2024, 11)), (2019, 11));
+        assert_eq!(dokad(2019, (2024, 5)), (2019, 3));
+        assert_eq!(dokad(2024, (2019, 11)), (2024, 7));
+        assert_eq!(dokad(2020, (2019, 11)), (2020, 11));
+    }
+
+    #[test]
+    fn lata_mieszcza_sie_na_ekranie() {
+        let lata: Vec<u16> = (2001..=2026).collect();
+        assert_eq!(lata_na_ekranie(&lata[..12], 2005, 12), (None, &lata[..12], None));
+        assert_eq!(lata_na_ekranie(&lata, 2026, 12), (Some(2016), &lata[16..], None));
+        assert_eq!(lata_na_ekranie(&lata, 2016, 12), (Some(2006), &lata[6..16], Some(2017)));
+        assert_eq!(lata_na_ekranie(&lata, 2001, 12), (None, &lata[..6], Some(2007)));
+        // Strzałka prowadzi tam, gdzie widać następne lata, także z roku bez zdjęć.
+        assert_eq!(lata_na_ekranie(&lata, 2099, 12).1.last(), Some(&2026));
+        assert_eq!(lata_na_ekranie(&[], 2026, 12), (None, &[][..], None));
     }
 
     #[test]

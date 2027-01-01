@@ -18,6 +18,7 @@ pub mod sprawdzanie;
 pub mod tasma;
 pub mod wybor;
 pub mod zaznaczenie;
+pub mod zrodla;
 
 /// Prostokąt w pikselach ekranu.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

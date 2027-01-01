@@ -1,4 +1,5 @@
-//! Okna „Filtruj” i „Sortuj”: zakres dni wybierany w kalendarzu i kolejność zdjęć na liście.
+//! Okna „Filtruj”, „Sortuj” i grupy zdjęć z telefonu: które zdjęcia widać na liście i w jakiej
+//! kolejności.
 
 use crate::{
     aplikacja::Kiosk,
@@ -12,6 +13,7 @@ use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px
 use rdzen::{
     daty::{self, DNI_TYGODNIA, Dzien, Filtr, Miesiac},
     kolejnosc::{Kolejnosc, Wedlug},
+    zrodla::Zrodlo,
 };
 use std::collections::BTreeMap;
 
@@ -25,6 +27,8 @@ pub struct Szkic {
     pub koniec: bool,
 }
 
+/// Tyle lat mieści się obok kalendarza, w trzech rzędach.
+const NAJWIECEJ_LAT: usize = 12;
 /// Kwadrat z jednym dniem.
 const DZIEN: (f32, f32) = (80.0, 64.0);
 const MIEDZY_DNIAMI: f32 = 4.0;
@@ -39,25 +43,7 @@ impl Kiosk {
     pub fn okno_filtru(&self, cx: &mut Context<Self>) -> Div {
         let filtr = self.szkic.filtr;
         let ile = self.ile_przepusci(&filtr);
-        let naglowek = div()
-            .flex()
-            .items_center()
-            .gap(px(20.0))
-            .child(kolo(ikony::FILTR, 72.0, styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(TYTUL))
-                    .line_height(px(52.0))
-                    .font_weight(styl::WAGA_TYTULU)
-                    .child("Które zdjęcia pokazać?"),
-            )
-            .child(
-                Przycisk::nowy("filtr-zamknij", "", Wyglad::Arkusz)
-                    .ikona_przed(ikony::KRZYZYK)
-                    .szerokosc(72.0)
-                    .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx))),
-            );
+        let dni = self.dni_ze_zdjeciami();
         styl::arkusz()
             .w(px(1180.0))
             .p(px(36.0))
@@ -65,8 +51,8 @@ impl Kiosk {
             .flex_col()
             .gap(px(28.0))
             .text_color(rgb(NA_ARKUSZU))
-            .child(naglowek)
-            .child(div().flex().gap(px(48.0)).child(self.zakres_dat(cx)).child(self.kalendarz(cx)))
+            .child(naglowek_okna(ikony::FILTR, "Które zdjęcia pokazać?", "filtr-zamknij", cx))
+            .child(div().flex().gap(px(48.0)).child(self.zakres_dat(&dni, cx)).child(self.kalendarz(&dni, cx)))
             .child(
                 div()
                     .flex()
@@ -134,31 +120,47 @@ impl Kiosk {
             .flex_col()
             .gap(px(24.0))
             .text_color(rgb(NA_ARKUSZU))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(20.0))
-                    .child(kolo(ikony::SORTUJ, 72.0, styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TYTUL))
-                            .line_height(px(52.0))
-                            .font_weight(styl::WAGA_TYTULU)
-                            .child("Jak ułożyć zdjęcia?"),
-                    )
-                    .child(
-                        Przycisk::nowy("kolejnosc-zamknij", "", Wyglad::Arkusz)
-                            .ikona_przed(ikony::KRZYZYK)
-                            .szerokosc(72.0)
-                            .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx))),
-                    ),
-            )
+            .child(naglowek_okna(ikony::SORTUJ, "Jak ułożyć zdjęcia?", "kolejnosc-zamknij", cx))
             .children(wiersze)
     }
 
-    fn zakres_dat(&self, cx: &mut Context<Self>) -> Div {
+    /// Skąd są zdjęcia z telefonu. Jedno dotknięcie wybiera grupę i zamyka okno.
+    pub fn okno_grup(&self, cx: &mut Context<Self>) -> Div {
+        let grupy = self.grupy_zdjec();
+        let wszystkie = (None, grupy.values().sum());
+        let mozliwosci = std::iter::once(wszystkie).chain(grupy.into_iter().map(|(z, ile)| (Some(z), ile)));
+        let kafle: Vec<_> = mozliwosci.map(|(zrodlo, ile)| {
+            let wybrana = zrodlo == self.zrodlo;
+            let (tlo, obrys, ptaszek, drugi) = styl::kolko_papieru(wybrana, false);
+            let id: SharedString = format!("grupa-{zrodlo:?}").into();
+            let skorka = styl::papier(wybrana, false, wcisniety(&id, cx));
+            let kolor = skorka.kolor;
+            wiersz(id, skorka, styl::papier(wybrana, false, true))
+                .h(px(92.0))
+                .child(ikona(znak_grupy(zrodlo), 44.0, if wybrana { kolor } else { styl::ARKUSZ_AKCENT }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(zrodlo.map_or("Wszystko", Zrodlo::nazwa)))
+                        .child(div().text_size(px(DROBNE)).text_color(rgb(drugi)).child(zdjec(ile))),
+                )
+                .child(kolko_wyboru(wybrana, tlo, obrys, ptaszek))
+                .on_click(cx.listener(move |k, _, _, cx| k.ustaw_zrodlo(zrodlo, cx)))
+        })
+        .collect();
+        styl::arkusz()
+            .w(px(1080.0))
+            .p(px(36.0))
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .text_color(rgb(NA_ARKUSZU))
+            .child(naglowek_okna(ikony::GRUPY, "Skąd pokazać zdjęcia?", "grupy-zamknij", cx))
+            .child(div().grid().grid_cols(3).gap(px(16.0)).children(kafle))
+    }
+
+    fn zakres_dat(&self, dni: &BTreeMap<Dzien, usize>, cx: &mut Context<Self>) -> Div {
         let Szkic { filtr, koniec, .. } = self.szkic;
         let granica = |id: &'static str, napis: &'static str, dzien: Option<Dzien>, bez: &'static str, to_koniec: bool, cx: &mut Context<Self>| {
             let teraz = koniec == to_koniec;
@@ -192,11 +194,66 @@ impl Kiosk {
             .child(div().text_size(px(DUZE)).font_weight(FontWeight::BOLD).child("Zakres dat"))
             .child(granica("filtr-od", "Od", filtr.od, "pierwszego zdjęcia", false, cx))
             .child(granica("filtr-do", "Do", filtr.do_, "ostatniego zdjęcia", true, cx))
+            .children(self.lata(dni, cx))
     }
 
-    fn kalendarz(&self, cx: &mut Context<Self>) -> Div {
+    /// Lata, z których są zdjęcia. Kalendarz skacze do dotkniętego roku, więc do dawnych zdjęć
+    /// nie trzeba iść miesiąc po miesiącu. Przy jednym roku nie ma dokąd skakać.
+    fn lata(&self, dni: &BTreeMap<Dzien, usize>, cx: &mut Context<Self>) -> Option<Div> {
+        let teraz = self.szkic.miesiac;
+        let mut lata: Vec<_> = dni.keys().map(|d| d.0).collect();
+        lata.dedup();
+        let (wczesniej, widoczne, pozniej) = daty::lata_na_ekranie(&lata, teraz.0, NAJWIECEJ_LAT);
+        // Strzałka prowadzi do lat, które się nie zmieściły, i staje na pierwszym z nich.
+        let pole = |rok: u16, strzalka: Option<&'static str>, cx: &mut Context<Self>| {
+            let id: SharedString = format!("rok{rok}").into();
+            let wybrany = rok == teraz.0;
+            let dokad = daty::miesiac_w_roku(rok, teraz, dni.keys().map(|&d| daty::miesiac(d)));
+            let skorka = styl::papier(wybrany, false, wcisniety(&id, cx));
+            let kolor = skorka.kolor;
+            wiersz(id, skorka, styl::papier(wybrany, false, true))
+                .h(px(64.0))
+                .px(px(0.0))
+                .justify_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| match strzalka {
+                    Some(znak) => d.child(ikona(znak, 30.0, kolor)),
+                    None => d.child(rok.to_string()),
+                })
+                .on_click(cx.listener(move |k, _, _, cx| k.zmien_szkic(cx, |s| s.miesiac = dokad)))
+        };
+        let strzalka = |rok: Option<u16>, znak| rok.map(|rok| (rok, Some(znak)));
+        let pola = strzalka(wczesniej, ikony::LEWO)
+            .into_iter()
+            .chain(widoczne.iter().map(|&rok| (rok, None)))
+            .chain(strzalka(pozniej, ikony::PRAWO));
+        let pola: Vec<_> = pola.map(|(rok, strzalka)| pole(rok, strzalka, cx)).collect();
+        let caly = teraz.0;
+        (lata.len() > 1).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .pt(px(10.0))
+                .child(div().text_size(px(DUZE)).font_weight(FontWeight::BOLD).child("Rok"))
+                .child(div().grid().grid_cols(4).gap(px(12.0)).children(pola))
+                .child(
+                    div().flex().child(
+                        Przycisk::nowy("filtr-rok", format!("Cały rok {caly}"), Wyglad::Arkusz).wysokosc(64.0).klik(
+                            cx.listener(move |k, _, _, cx| {
+                                k.zmien_szkic(cx, |s| {
+                                    (s.filtr.od, s.filtr.do_, s.koniec) =
+                                        (Some((caly, 1, 1)), Some((caly, 12, 31)), true);
+                                });
+                            }),
+                        ),
+                    ),
+                )
+        })
+    }
+
+    fn kalendarz(&self, dni: &BTreeMap<Dzien, usize>, cx: &mut Context<Self>) -> Div {
         let Szkic { miesiac, koniec, .. } = self.szkic;
-        let dni = self.dni_ze_zdjeciami();
         // Strzałki przeskakują miesiące, w których nie ma ani jednego zdjęcia.
         let poprzedni = dni.keys().map(|&d| daty::miesiac(d)).rfind(|&m| m < miesiac);
         let nastepny = dni.keys().map(|&d| daty::miesiac(d)).find(|&m| m > miesiac);
@@ -227,7 +284,7 @@ impl Kiosk {
                 let nr = (tydzien * 7 + kolumna + 1usize).checked_sub(puste).unwrap_or(0) as u16;
                 let jest = (1..=daty::ile_dni(miesiac)).contains(&nr);
                 let miejsce = div().w(px(DZIEN.0));
-                if jest { miejsce.child(self.dzien_kalendarza((miesiac.0, miesiac.1, nr), &dni, cx)) } else { miejsce }
+                if jest { miejsce.child(self.dzien_kalendarza((miesiac.0, miesiac.1, nr), dni, cx)) } else { miejsce }
             }))
         });
         let (pierwszy, ostatni) = ((miesiac.0, miesiac.1, 1), (miesiac.0, miesiac.1, daty::ile_dni(miesiac)));
@@ -303,6 +360,42 @@ impl Kiosk {
 
 fn napis_pokaz(ile: usize) -> String {
     if ile == 0 { "Nie ma zdjęć z tych dni".into() } else { format!("Pokaż {}", zdjec(ile)) }
+}
+
+/// Znak grupy zdjęć z telefonu. `None`: wszystkie grupy naraz.
+pub fn znak_grupy(zrodlo: Option<Zrodlo>) -> &'static str {
+    match zrodlo {
+        None => ikony::GRUPY,
+        Some(Zrodlo::Aparat) => ikony::APARAT,
+        Some(Zrodlo::WhatsApp) => ikony::WHATSAPP,
+        Some(Zrodlo::Messenger) => ikony::MESSENGER,
+        Some(Zrodlo::Pobrane) => ikony::POBRANE,
+        Some(Zrodlo::Zrzuty) => ikony::ZRZUTY,
+        Some(Zrodlo::Facebook) => ikony::FACEBOOK,
+        Some(Zrodlo::Instagram) => ikony::INSTAGRAM,
+        Some(Zrodlo::Snapchat) => ikony::SNAPCHAT,
+        Some(Zrodlo::Telegram) => ikony::TELEGRAM,
+        Some(Zrodlo::Signal) => ikony::SIGNAL,
+        Some(Zrodlo::Viber) => ikony::VIBER,
+        Some(Zrodlo::Bluetooth) => ikony::BLUETOOTH,
+        Some(Zrodlo::Inne) => ikony::FOLDER,
+    }
+}
+
+/// Znak, pytanie i krzyżyk, który zamyka okno bez zmian.
+fn naglowek_okna(znak: &'static str, pytanie: &'static str, zamknij: &'static str, cx: &mut Context<Kiosk>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .child(kolo(znak, 72.0, styl::ARKUSZ_AKCENT_JASNY, styl::ARKUSZ_AKCENT))
+        .child(div().flex_1().text_size(px(TYTUL)).line_height(px(52.0)).font_weight(styl::WAGA_TYTULU).child(pytanie))
+        .child(
+            Przycisk::nowy(zamknij, "", Wyglad::Arkusz)
+                .ikona_przed(ikony::KRZYZYK)
+                .szerokosc(72.0)
+                .klik(cx.listener(|k, _, _, cx| k.okno_zostan(cx))),
+        )
 }
 
 /// Jedna z możliwości w oknie.

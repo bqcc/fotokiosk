@@ -9,11 +9,11 @@ use crate::{
     formaty::{Odbitki, WidokFormatow},
     kafelki::{NA_PASKU_POLE, OKLADKA},
     odlozone::{self, Odlozone, Zapisana},
-    podglady::{Podglady, Widok, Wpis, Wynik},
+    podglady::{Podglady, Poznane, Strony, Widok, Wpis, Wynik},
     pomiar::Pomiar,
 };
 use gpui::{App, Bounds, Context, Pixels, RenderImage, SharedString, Window, point, px};
-use nosniki::{Nosnik, Plik, Pominiete, Rodzaj};
+use nosniki::{Nosnik, Plik, Rodzaj};
 use rdzen::{
     Prostokat,
     daty::{self, Dzien, Filtr, Miesiac},
@@ -29,6 +29,7 @@ use rdzen::{
     sprawdzanie::Usuniete,
     wybor::{NAJWIECEJ_FORMATOW, Pozycja, Wybor, ZdjecieId, kopia, numer_kopii, oryginal, plik},
     zaznaczenie::Zaznaczenie,
+    zrodla::Zrodlo,
 };
 use zlecenia::Wysylka;
 use std::{
@@ -48,6 +49,8 @@ use std::{
 /// Szerokość suwaka po prawej stronie listy.
 pub const SUWAK: f32 = 64.0;
 pub const UCHWYT_SUWAKA: f32 = 120.0;
+/// Tyle obok uchwytu palec jeszcze go łapie.
+const LUZ_UCHWYTU: f32 = 12.0;
 /// Odstęp suwaka od górnej i dolnej krawędzi listy.
 pub const BRZEG_SUWAKA: f32 = 8.0;
 /// Odstęp zdjęcia od boków pełnego ekranu. Mieszczą się w nim uchwyty ramki, a palec może
@@ -90,6 +93,8 @@ pub enum Ekran {
 pub enum Okno {
     /// Zakres dat na liście.
     Filtr,
+    /// Grupa zdjęć z telefonu: aparat, WhatsApp, pobrane…
+    Zrodlo,
     /// Kolejność zdjęć na liście.
     Kolejnosc,
     /// Wpisywanie liczby sztuk. Czego dotyczy, mówi `sztuki_dla`.
@@ -192,8 +197,9 @@ struct MiejsceNaLiscie {
 pub enum Wiadomosc {
     Nosniki(nosniki::Zmiana),
     Porcja(u32, Vec<Plik>),
-    KoniecListy(u32, std::io::Result<Pominiete>),
-    Proporcje(u32, Vec<(ZdjecieId, f32)>, usize),
+    KoniecListy(u32, std::io::Result<()>),
+    /// I ile zdjęć jeszcze na to czeka.
+    Poznane(u32, Poznane, usize),
     Podglad(Wynik),
     /// Tyle pozycji zlecenia jest już przygotowanych.
     Postep(u32, usize),
@@ -232,6 +238,8 @@ pub struct Kiosk {
     pub proporcje: Vec<f32>,
     /// Dzień zrobienia każdego zdjęcia. Policzony raz, bo filtr i podpisy pytają o niego ciągle.
     dni: Vec<Option<Dzien>>,
+    /// Skąd jest każde zdjęcie. Też policzone raz.
+    zrodla: Vec<Zrodlo>,
     /// Miejsce na ekranie -> numer zdjęcia. Kopie stoją zaraz za oryginałem.
     pub kolejnosc: Vec<ZdjecieId>,
     /// Papier każdego miejsca na liście. Tylko przy sprawdzaniu, gdzie to samo zdjęcie stoi
@@ -243,6 +251,8 @@ pub struct Kiosk {
     kolejnosc_wszystkich: Kolejnosc,
     kolejnosc_w_folderze: Kolejnosc,
     pub filtr: Filtr,
+    /// Widać tylko tę grupę zdjęć z telefonu. `None`: wszystkie.
+    pub zrodlo: Option<Zrodlo>,
     /// Filtr zmieniany w otwartym oknie.
     pub szkic: Szkic,
     /// Miesiące, gdy zdjęcia są ułożone wg dat. Przy sprawdzaniu papiery.
@@ -258,7 +268,6 @@ pub struct Kiosk {
     pub kafle: Kafle,
     pub lista_gotowa: bool,
     pub blad_listy: Option<String>,
-    pub pominiete: Pominiete,
 
     /// Widać kolumnę z zamówieniem. Schowana oddaje miejsce zdjęciom.
     pub zamowienie: bool,
@@ -294,6 +303,12 @@ pub struct Kiosk {
     mierzy_od: f64,
     /// Od kiedy na układ czekają nowo poznane proporcje.
     nowe_proporcje: Option<f64>,
+    /// Pliki PDF, których strony program już zna, i od kiedy czekają te, których nie ma na liście.
+    rozlozone: HashSet<ZdjecieId>,
+    nowe_strony: Vec<Strony>,
+    strony_od: f64,
+    /// Z któregoś PDF widać tylko początek.
+    pub ucieto_pdf: bool,
     /// Miejsce listy w oknie, ustalane przy rysowaniu.
     pub pole_listy: Rc<Cell<Bounds<Pixels>>>,
     /// Miejsce na zdjęcie powiększone na cały ekran.
@@ -349,6 +364,7 @@ impl Kiosk {
             zdjecia: Vec::new(),
             proporcje: Vec::new(),
             dni: Vec::new(),
+            zrodla: Vec::new(),
             kolejnosc: Vec::new(),
             papiery: Vec::new(),
             sprawdzanie: None,
@@ -356,6 +372,7 @@ impl Kiosk {
             kolejnosc_wszystkich: Kolejnosc::NAJNOWSZE,
             kolejnosc_w_folderze: Kolejnosc::NAZWY,
             filtr: Filtr::default(),
+            zrodlo: None,
             szkic: Szkic::default(),
             grupy: Vec::new(),
             otwarty: Vec::new(),
@@ -364,7 +381,6 @@ impl Kiosk {
             kafle: Kafle::default(),
             lista_gotowa: false,
             blad_listy: None,
-            pominiete: Pominiete::default(),
             zamowienie: true,
             widok_formatow: WidokFormatow::Lista,
             odbitki: Odbitki::default(),
@@ -390,6 +406,10 @@ impl Kiosk {
             do_poznania: 0,
             mierzy_od: 0.0,
             nowe_proporcje: None,
+            rozlozone: HashSet::new(),
+            nowe_strony: Vec::new(),
+            strony_od: 0.0,
+            ucieto_pdf: false,
             pole_listy: Rc::default(),
             pole_powiekszenia: Rc::default(),
             pole_kropek: Rc::default(),
@@ -415,6 +435,9 @@ impl Kiosk {
             Wiadomosc::Porcja(sesja, pliki) if sesja == self.sesja => {
                 let od = self.zdjecia.len();
                 self.dni.extend(pliki.iter().map(|p| nosniki::dzien(p.zmieniony)));
+                let korzen = self.nosnik.as_ref().map_or(Path::new(""), |n| &n.sciezka);
+                let zrodlo = |p: &Plik| Zrodlo::ze_sciezki(p.sciezka.strip_prefix(korzen).unwrap_or(&p.sciezka));
+                self.zrodla.extend(pliki.iter().map(zrodlo));
                 self.zdjecia.extend(pliki);
                 self.proporcje.resize(self.zdjecia.len(), 0.0);
                 self.dopasuj_przywracane(od);
@@ -425,18 +448,18 @@ impl Kiosk {
             }
             Wiadomosc::KoniecListy(sesja, wynik) if sesja == self.sesja => {
                 self.lista_gotowa = true;
-                match wynik {
-                    Ok(pominiete) => self.pominiete = pominiete,
-                    Err(e) => self.blad_listy = Some(e.to_string()),
-                }
+                self.blad_listy = wynik.err().map(|e| e.to_string());
                 if let Some(p) = &mut self.pomiar {
                     p.lista(self.zdjecia.len());
                 }
                 self.mierz();
             }
-            Wiadomosc::Proporcje(sesja, znane, zostalo) if sesja == self.sesja => {
+            Wiadomosc::Poznane(sesja, znane, zostalo) if sesja == self.sesja => {
                 self.do_poznania = zostalo;
-                znane.into_iter().for_each(|(id, p)| self.poznaj_proporcje(id, p));
+                znane.proporcje.into_iter().for_each(|(id, p)| self.poznaj_proporcje(id, p));
+                for strony in znane.strony {
+                    self.poznaj_strony(strony);
+                }
             }
             Wiadomosc::Podglad(wynik) => {
                 if let Some((id, p)) = self.podglady.przyjmij(wynik, window, cx) {
@@ -448,7 +471,7 @@ impl Kiosk {
             Wiadomosc::Wyslane(sesja, wynik) if sesja == self.sesja => self.po_wyslaniu(wynik),
             Wiadomosc::Porcja(..)
             | Wiadomosc::KoniecListy(..)
-            | Wiadomosc::Proporcje(..)
+            | Wiadomosc::Poznane(..)
             | Wiadomosc::Postep(..)
             | Wiadomosc::Wyslane(..) => {}
         }
@@ -539,7 +562,7 @@ impl Kiosk {
         let (sesja, korzen, kanal) = (self.sesja, nosnik.sciezka.clone(), self.kanal.clone());
         std::thread::spawn(move || {
             let porcja = |p| _ = kanal.send_blocking(Wiadomosc::Porcja(sesja, p));
-            let wynik = nosniki::czytaj_liste(&korzen, &przerwij, porcja);
+            let wynik = nosniki::czytaj_liste(&korzen, &przerwij, porcja).map(drop);
             _ = kanal.send_blocking(Wiadomosc::KoniecListy(sesja, wynik));
         });
         self.nosnik = Some(nosnik);
@@ -556,7 +579,11 @@ impl Kiosk {
         self.zdjecia.clear();
         self.proporcje.clear();
         self.dni.clear();
+        self.zrodla.clear();
         self.nowe_proporcje = None;
+        self.rozlozone.clear();
+        self.nowe_strony.clear();
+        self.ucieto_pdf = false;
         self.do_poznania = 0;
         self.kolejnosc.clear();
         self.papiery.clear();
@@ -571,6 +598,7 @@ impl Kiosk {
         self.kolejnosc_wszystkich = Kolejnosc::NAJNOWSZE;
         self.kolejnosc_w_folderze = Kolejnosc::NAZWY;
         self.filtr = Filtr::default();
+        self.zrodlo = None;
         self.szkic = Szkic::default();
         self.grupy.clear();
         self.otwarty.clear();
@@ -579,7 +607,6 @@ impl Kiosk {
         self.kafle = Kafle::default();
         self.lista_gotowa = false;
         self.blad_listy = None;
-        self.pominiete = Pominiete::default();
         self.nosnik = None;
         self.odlaczony = false;
         self.zamowienie = true;
@@ -646,7 +673,14 @@ impl Kiosk {
 
     /// Lista nie doszła jeszcze do wszystkich zdjęć z odłożonego zlecenia, więc wysłałaby część.
     pub fn przywracanie(&self) -> bool {
-        !self.lista_gotowa && !self.do_przywrocenia.is_empty()
+        !self.do_przywrocenia.is_empty() && (!self.lista_gotowa || self.czeka_na_strony())
+    }
+
+    /// Strony PDF trafiają na listę dopiero po przeczytaniu pliku.
+    fn czeka_na_strony(&self) -> bool {
+        let strona = |(sciezka, _): &(String, u64)| sciezka.contains(nosniki::STRONA);
+        let czekaja = self.do_poznania > 0 || !self.nowe_strony.is_empty();
+        czekaja && !self.odlaczony && self.do_przywrocenia.keys().any(strona)
     }
 
     fn wyslij(&mut self, wysylka: Arc<Wysylka>) {
@@ -774,6 +808,7 @@ impl Kiosk {
             Some(Okno::ZapisacZmiany) => self.porzuc_powiekszenie(cx),
             Some(
                 Okno::Filtr
+                | Okno::Zrodlo
                 | Okno::Kolejnosc
                 | Okno::Opcje
                 | Okno::OpcjeEdycji
@@ -809,7 +844,15 @@ impl Kiosk {
             }
             Some(Okno::Przywrocic) => self.przywroc(),
             Some(Okno::ZapisacZmiany) => self.zapisz_powiekszenie(cx),
-            Some(Okno::Kolejnosc | Okno::Opcje | Okno::OpcjeEdycji | Okno::Wysylanie | Okno::NieWyslano) | None => {}
+            Some(
+                Okno::Zrodlo
+                | Okno::Kolejnosc
+                | Okno::Opcje
+                | Okno::OpcjeEdycji
+                | Okno::Wysylanie
+                | Okno::NieWyslano,
+            )
+            | None => {}
         }
         cx.notify();
     }
@@ -872,21 +915,31 @@ impl Kiosk {
 
     /// Ile zdjęć z odłożonego zlecenia zniknęło z nośnika.
     pub fn brakuje(&self) -> usize {
-        if self.lista_gotowa && self.blad_listy.is_none() { self.do_przywrocenia.len() } else { 0 }
+        let juz_wiadomo = self.lista_gotowa && self.blad_listy.is_none() && !self.czeka_na_strony();
+        if juz_wiadomo { self.do_przywrocenia.len() } else { 0 }
     }
 
     // ---- układ listy
 
     /// Najpierw zdjęcia z otwartego folderu, potem cała reszta nośnika.
     fn mierz(&mut self) {
-        let mut znane: Vec<_> = self.proporcje.iter().map(|&p| p != 0.0).collect();
-        let kolejno = self.kolejnosc.iter().map(|&id| oryginal(id)).chain(0..self.zdjecia.len() as ZdjecieId);
+        let caly_nosnik = 0..self.zdjecia.len() as ZdjecieId;
+        let pdf = |id: &ZdjecieId| nosniki::to_pdf(&self.zdjecia[*id as usize].sciezka);
+        let znane = |id: ZdjecieId| match self.proporcje[id as usize] {
+            0.0 => false,
+            // Podgląd zdradza kształt pierwszej strony, ale nie liczbę stron.
+            _ => self.rozlozone.contains(&id) || !pdf(&id),
+        };
+        let mut znane: Vec<_> = caly_nosnik.clone().map(znane).collect();
+        // Odłożone zlecenie czeka na strony, więc nie mogą być ostatnie.
+        let pilne = caly_nosnik.clone().filter(|_| self.przywracanie()).filter(pdf);
+        let kolejno = pilne.chain(self.kolejnosc.iter().map(|&id| oryginal(id))).chain(caly_nosnik);
         let nieznane = kolejno.filter(|&id| !std::mem::replace(&mut znane[id as usize], true));
         let nieznane: Vec<_> = nieznane.map(|id| (id, self.zdjecia[id as usize].sciezka.clone())).collect();
         (self.do_poznania, self.mierzy_od) = (nieznane.len(), teraz());
         let (sesja, kanal) = (self.sesja, self.kanal.clone());
         self.podglady.mierz(nieznane, move |znane, zostalo| {
-            kanal.send_blocking(Wiadomosc::Proporcje(sesja, znane, zostalo)).is_ok()
+            kanal.send_blocking(Wiadomosc::Poznane(sesja, znane, zostalo)).is_ok()
         });
     }
 
@@ -901,6 +954,59 @@ impl Kiosk {
         if (*stara - proporcja).abs() > 0.005 {
             *stara = proporcja;
             self.nowe_proporcje.get_or_insert_with(teraz);
+        }
+    }
+
+    fn poznaj_strony(&mut self, strony: Strony) {
+        if !self.rozlozone.insert(strony.plik) {
+            return;
+        }
+        self.ucieto_pdf |= strony.uciety;
+        if !strony.dalsze.is_empty() {
+            if self.nowe_strony.is_empty() {
+                self.strony_od = teraz();
+            }
+            self.nowe_strony.push(strony);
+        }
+    }
+
+    /// Dokłada do listy poznane strony PDF. Zdjęcia, które klient ogląda, zostają na miejscu.
+    fn dolaz_strony(&mut self) {
+        let od = self.zdjecia.len();
+        for Strony { plik, dalsze, .. } in std::mem::take(&mut self.nowe_strony) {
+            let pierwsza = self.zdjecia[plik as usize].clone();
+            let (dzien, zrodlo) = (self.dni[plik as usize], self.zrodla[plik as usize]);
+            for (nr, proporcja) in dalsze.into_iter().enumerate() {
+                self.rozlozone.insert(self.zdjecia.len() as ZdjecieId);
+                let sciezka = nosniki::strona_pdf(&pierwsza.sciezka, nr + 1);
+                self.zdjecia.push(Plik { sciezka, ..pierwsza.clone() });
+                self.proporcje.push(proporcja);
+                self.dni.push(dzien);
+                self.zrodla.push(zrodlo);
+            }
+        }
+        self.dopasuj_przywracane(od);
+        if self.sprawdzanie.is_none() {
+            let widac = self.pierwsze_widoczne();
+            self.posortuj();
+            self.pokaz_tam_gdzie_bylo(widac);
+        }
+    }
+
+    /// Zdjęcie na górze ekranu i jego odległość od krawędzi. `None`: widać foldery.
+    fn pierwsze_widoczne(&self) -> Option<(ZdjecieId, f32)> {
+        let gora = self.przewiniecie;
+        let nr = self.siatka.widoczne(gora, self.wysokosc_listy()).next().filter(|_| gora >= self.kafle.wysokosc())?;
+        Some((self.kolejnosc[nr], self.siatka.pole(nr).y - gora))
+    }
+
+    /// Na liście przybyło albo ubyło zdjęć, więc to samo może teraz leżeć gdzie indziej.
+    fn pokaz_tam_gdzie_bylo(&mut self, zdjecie: Option<(ZdjecieId, f32)>) {
+        let Some((id, gora)) = zdjecie else { return };
+        let miejsce = |id| self.kolejnosc.iter().position(|&k| k == id);
+        if let Some(nr) = miejsce(id).or_else(|| miejsce(oryginal(id))) {
+            let najdalej = self.siatka.najdalej(self.wysokosc_listy());
+            self.przewiniecie = (self.siatka.pole(nr).y - gora).clamp(0.0, najdalej);
         }
     }
 
@@ -933,6 +1039,11 @@ impl Kiosk {
 
     /// Układa listę od nowa, gdy zmieniło się okno albo doszły proporcje zdjęć.
     fn uloz_w_razie_potrzeby(&mut self, czas: f64) {
+        // Dokładanie przerywa gest, więc czeka na palec i na resztę stron z okolicy.
+        let strony = !self.nowe_strony.is_empty() && !self.gesty.zajete() && self.podjazd.is_none();
+        if strony && (self.do_poznania == 0 || czas - self.strony_od > CZEKAJ_NA_PROPORCJE) {
+            self.dolaz_strony();
+        }
         let wysokosc = self.wysokosc_listy();
         let okno = self.siatka_dla != (self.szerokosc_listy(), wysokosc);
         let zdjecia = self.nowe_proporcje.is_some_and(|od| {
@@ -981,20 +1092,21 @@ impl Kiosk {
     /// Lista do wybierania: cały nośnik albo otwarty folder.
     fn ustaw_zdjecia(&mut self) {
         let z = &self.zdjecia;
-        let filtr = self.filtr;
-        let widac = |id: ZdjecieId| filtr.przepuszcza(self.dni[plik(id)]);
-        let mut zdjecia: Vec<_> = match self.przegladanie {
+        let widac = |id: ZdjecieId| self.filtr.przepuszcza(self.dni[plik(id)]) && self.w_grupie(plik(id));
+        let (zawartosc, mut zdjecia) = match self.przegladanie {
             Przegladanie::Wszystkie => {
-                self.zawartosc = Zawartosc::default();
-                (0..z.len() as ZdjecieId).filter(|&id| widac(id)).collect()
+                let widoczne: Vec<_> = (0..z.len() as ZdjecieId).filter(|&id| widac(id)).collect();
+                (Zawartosc::default(), widoczne)
             }
             Przegladanie::Foldery => {
                 let korzen = self.nosnik.as_ref().map_or(Path::new(""), |n| &n.sciezka);
                 let sciezki = z.iter().map(|p| p.sciezka.strip_prefix(korzen).unwrap_or(&p.sciezka));
-                self.zawartosc = Zawartosc::nowa(sciezki, widac, &self.otwarty);
-                self.zawartosc.zdjecia.clone()
+                let zawartosc = Zawartosc::nowa(sciezki, widac, &self.otwarty);
+                let zdjecia = zawartosc.zdjecia.clone();
+                (zawartosc, zdjecia)
             }
         };
+        self.zawartosc = zawartosc;
         let kolejnosc = self.kolejnosc_zdjec();
         kolejnosc.uloz(&mut zdjecia, |id| {
             let p = &z[plik(id)];
@@ -1120,13 +1232,10 @@ impl Kiosk {
     }
 
     pub fn zacznij_sprawdzanie(&mut self, cx: &mut Context<Self>) {
-        let gora = self.przewiniecie;
-        let pierwsze = self.siatka.widoczne(gora, self.wysokosc_listy()).next();
-        let zdjecie = pierwsze.filter(|_| gora >= self.kafle.wysokosc());
         let lista = MiejsceNaLiscie {
             format: self.format,
-            przewiniecie: gora,
-            zdjecie: zdjecie.map(|nr| (self.kolejnosc[nr], self.siatka.pole(nr).y - gora)),
+            przewiniecie: self.przewiniecie,
+            zdjecie: self.pierwsze_widoczne(),
             pole: self.pole_listy.get(),
         };
         self.sprawdzanie = Some(Sprawdzanie { tylko: None, usuniete: Usuniete::default(), lista });
@@ -1144,14 +1253,7 @@ impl Kiosk {
         self.pole_listy.set(lista.pole);
         self.przejdz(Ekran::Zdjecia, cx);
         self.pokaz_od(lista.przewiniecie);
-        if let Some((id, gora)) = lista.zdjecie {
-            // Przybyło albo ubyło kopii, więc to samo zdjęcie może teraz leżeć gdzie indziej.
-            let miejsce = |id| self.kolejnosc.iter().position(|&k| k == id);
-            if let Some(nr) = miejsce(id).or_else(|| miejsce(oryginal(id))) {
-                let najdalej = self.siatka.najdalej(self.wysokosc_listy());
-                self.przewiniecie = (self.siatka.pole(nr).y - gora).clamp(0.0, najdalej);
-            }
-        }
+        self.pokaz_tam_gdzie_bylo(lista.zdjecie);
     }
 
     pub fn sprawdzaj_tylko(&mut self, tylko: Option<Kanal>, cx: &mut Context<Self>) {
@@ -1186,16 +1288,22 @@ impl Kiosk {
     }
 
     /// Dni zdjęć, z których wybiera filtr: całego nośnika albo otwartego folderu, razem z jego
-    /// podfolderami.
+    /// podfolderami. Zawsze tylko z wybranej grupy.
     fn dni_do_filtrowania(&self) -> impl Iterator<Item = Option<Dzien>> + '_ {
-        let w_folderze = self.przegladanie == Przegladanie::Foldery && !self.otwarty.is_empty();
-        let folder = self.nosnik.as_ref().filter(|_| w_folderze).map(|n| {
+        let folder = self.nosnik.as_ref().filter(|_| self.w_podfolderze()).map(|n| {
             let mut folder = n.sciezka.clone();
             folder.extend(&self.otwarty);
             folder
         });
-        let pasuje = move |p: &Plik| folder.as_ref().is_none_or(|f| p.sciezka.starts_with(f));
-        self.zdjecia.iter().zip(&self.dni).filter(move |(p, _)| pasuje(p)).map(|(_, &dzien)| dzien)
+        let pasuje = move |nr: &usize| {
+            self.w_grupie(*nr) && folder.as_ref().is_none_or(|f| self.zdjecia[*nr].sciezka.starts_with(f))
+        };
+        (0..self.zdjecia.len()).filter(pasuje).map(|nr| self.dni[nr])
+    }
+
+    /// Klient ogląda folder w środku nośnika, a nie jego początek.
+    pub fn w_podfolderze(&self) -> bool {
+        self.przegladanie == Przegladanie::Foldery && !self.otwarty.is_empty()
     }
 
     /// Dni, w których zrobiono jakieś zdjęcie, i ile ich wtedy jest.
@@ -1210,9 +1318,9 @@ impl Kiosk {
         self.dni_do_filtrowania().filter(|&d| filtr.przepuszcza(d)).count()
     }
 
-    /// Ile zdjęć z całego nośnika przepuszcza obecny filtr.
+    /// Ile zdjęć z całego nośnika przepuszcza obecny filtr i wybrana grupa.
     pub fn ile_po_filtrze(&self) -> usize {
-        self.dni.iter().filter(|&&d| self.filtr.przepuszcza(d)).count()
+        self.dni.iter().enumerate().filter(|&(nr, &d)| self.filtr.przepuszcza(d) && self.w_grupie(nr)).count()
     }
 
     pub fn otworz_filtr(&mut self, cx: &mut Context<Self>) {
@@ -1232,7 +1340,9 @@ impl Kiosk {
         self.ustaw_filtr(self.szkic.filtr);
     }
 
-    pub fn pokaz_wszystkie_daty(&mut self, cx: &mut Context<Self>) {
+    /// Koniec filtrowania, także po grupach zdjęć z telefonu.
+    pub fn pokaz_wszystkie(&mut self, cx: &mut Context<Self>) {
+        self.zrodlo = None;
         self.ustaw_filtr(Filtr::default());
         cx.notify();
     }
@@ -1242,6 +1352,40 @@ impl Kiosk {
             self.filtr = filtr;
             self.pokaz_od(0.0);
         }
+    }
+
+    // ---- grupy zdjęć z telefonu
+
+    fn w_grupie(&self, nr: usize) -> bool {
+        self.zrodlo.is_none_or(|z| self.zrodla[nr] == z)
+    }
+
+    /// Grupy, które są w telefonie, i ile zdjęć z każdej przepuszcza filtr dat. Puste, gdy nie ma
+    /// w czym wybierać. Folder z komputera służy do prób, więc zachowuje się jak telefon.
+    pub fn grupy_zdjec(&self) -> BTreeMap<Zrodlo, usize> {
+        let z_grupami = |n: &Nosnik| matches!(n.rodzaj, Rodzaj::Telefon | Rodzaj::Folder);
+        let mut grupy = BTreeMap::new();
+        if self.nosnik.as_ref().is_some_and(z_grupami) {
+            for (&zrodlo, &dzien) in self.zrodla.iter().zip(&self.dni) {
+                *grupy.entry(zrodlo).or_default() += usize::from(self.filtr.przepuszcza(dzien));
+            }
+        }
+        if grupy.len() < 2 { BTreeMap::new() } else { grupy }
+    }
+
+    /// Wybór w oknie od razu je zamyka.
+    pub fn ustaw_zrodlo(&mut self, nowe: Option<Zrodlo>, cx: &mut Context<Self>) {
+        self.okno = None;
+        if self.zrodlo != nowe {
+            self.zrodlo = nowe;
+            if self.w_podfolderze() && self.dni_do_filtrowania().next().is_none() {
+                // W tym folderze nie ma zdjęć z nowej grupy, a na początku nośnika są na pewno.
+                self.otwarty.clear();
+                self.wyzej.clear();
+            }
+            self.pokaz_od(0.0);
+        }
+        cx.notify();
     }
 
     // ---- foldery
@@ -1717,7 +1861,10 @@ impl Kiosk {
 
     fn cel(&self, x: f32, y: f32) -> Cel {
         if x >= f32::from(self.pole_listy.get().size.width) - SUWAK {
-            return Cel::Suwak;
+            let Some(uchwyt) = self.uchwyt_suwaka() else { return Cel::ObokUchwytu };
+            let chwyt = y - uchwyt;
+            let trafiony = (-LUZ_UCHWYTU..UCHWYT_SUWAKA + LUZ_UCHWYTU).contains(&chwyt);
+            return if trafiony { Cel::Suwak(chwyt) } else { Cel::ObokUchwytu };
         }
         let y = y + self.przewiniecie;
         if let Some(cel) = self.cel_na_aktywnym(x, y) {
@@ -1792,7 +1939,8 @@ impl Kiosk {
                 self.trzymane = None;
                 self.podjazd = None;
                 let cel = cel.unwrap_or(Cel::Tlo);
-                self.gesty.nacisk(p.id, x, y, p.czas, cel, p.pierwszy)
+                self.gesty.nacisk(p.id, x, y, p.czas, cel, p.pierwszy);
+                Vec::new()
             }
             Faza::Ruch => self.gesty.ruch(p.id, x, y, p.czas),
             Faza::Puszczenie => self.gesty.puszczenie(p.id, x, y, p.czas),
@@ -1852,9 +2000,9 @@ impl Kiosk {
                 Skutek::Ramka { nr, uchwyt, dx, dy } => {
                     self.przesun_ramke(self.kolejnosc[nr], self.miejsce_obrazu(nr), uchwyt, dx, dy);
                 }
-                Skutek::Suwak(y) => {
+                Skutek::Suwak(gora) => {
                     let droga = self.wysokosc_listy() - UCHWYT_SUWAKA - 2.0 * BRZEG_SUWAKA;
-                    let czesc = ((y - BRZEG_SUWAKA - UCHWYT_SUWAKA / 2.0) / droga.max(1.0)).clamp(0.0, 1.0);
+                    let czesc = ((gora - BRZEG_SUWAKA) / droga.max(1.0)).clamp(0.0, 1.0);
                     self.przewiniecie = czesc * self.siatka.najdalej(self.wysokosc_listy());
                 }
                 Skutek::Skala { ile, x, y } => {
@@ -1874,7 +2022,7 @@ impl Kiosk {
 
     fn stukniecie(&mut self, cel: Cel) {
         match cel {
-            Cel::Tlo | Cel::Suwak | Cel::Podzialka => self.aktywne = None,
+            Cel::Tlo | Cel::Suwak(_) | Cel::ObokUchwytu | Cel::Podzialka => self.aktywne = None,
             Cel::Kafelek(nr) => self.otworz_folder(nr),
             Cel::DrukujWszystkie(nr) => self.zapytaj_o_druk(self.zdjecia_grupy(nr), self.grupy[nr].nazwa.clone()),
             // Drugie stuknięcie chowa narzędzia. Zdjęcie zostaje w zamówieniu: stuknięcie nigdy
@@ -1975,7 +2123,8 @@ impl Kiosk {
         let predkosc = (self.przewiniecie - gdzie).abs() / (czas - kiedy).clamp(0.001, 1.0) as f32;
         let wolny = self.z_telefonu();
         let szybko = predkosc > if wolny { SZYBKO_Z_TELEFONU } else { SZYBKO };
-        if szybko || self.gesty.trwa() || self.podjazd.is_some() || self.pomiar.is_some() || self.nowe_proporcje.is_some() {
+        let czeka_na_uklad = self.nowe_proporcje.is_some() || !self.nowe_strony.is_empty();
+        if szybko || self.gesty.trwa() || self.podjazd.is_some() || self.pomiar.is_some() || czeka_na_uklad {
             window.request_animation_frame();
         }
 
